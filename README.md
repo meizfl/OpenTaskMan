@@ -15,6 +15,17 @@ cmake --build build
 На macOS после сборки откройте `build/taskmgr.app` командой `open build/taskmgr.app`.
 
 
+Чтобы собрать macOS-приложение со статическими зависимостями, установите инструменты сборки `cmake`, `ninja`, `meson` и `pkgconf`. Скрипт соберёт SDL3, Cairo, Pixman, libpng и zlib из закреплённых исходников.
+
+```sh
+scripts/build-macos-static-deps.sh "$PWD/build-macos-deps"
+cmake -S . -B build-macos -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
+  -DOPENTASKMAN_MACOS_STATIC_PREFIX="$PWD/build-macos-deps"
+cmake --build build-macos
+open build-macos/taskmgr.app
+```
+
 На Windows пример для Visual Studio и vcpkg с динамическими библиотеками. Укажите путь к установленному vcpkg в переменной `VCPKG_ROOT`:
 
 ```powershell

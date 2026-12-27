@@ -62,9 +62,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install build tools
-        run: brew install sdl3 cairo pkgconf
+        run: brew install meson ninja pkgconf
+      - name: Build static SDL3 and Cairo
+        run: scripts/build-macos-static-deps.sh "$RUNNER_TEMP/opentaskman-static-deps"
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+        run: >-
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0
+          -DOPENTASKMAN_MACOS_STATIC_PREFIX="$RUNNER_TEMP/opentaskman-static-deps"
       - name: Build
         run: cmake --build build --parallel 2
       - name: Test native macOS providers and views
@@ -73,8 +78,29 @@ jobs:
           TASKMGR_EXPECT_SESSIONS: "1"
           TASKMGR_EXPECT_CPU_CORES: "1"
         run: ctest --test-dir build --output-on-failure
-      - name: Archive the macOS app
-        run: ditto -c -k --keepParent build/taskmgr.app OpenTaskMan-macos.zip
+      - name: Verify static linkage
+        run: |
+          binary=build/taskmgr.app/Contents/MacOS/taskmgr
+          otool -L "$binary" | tee linked-libraries.txt
+          awk 'NR > 1 && $1 !~ "^(/usr/lib/|/System/Library/)" { print "Unexpected runtime dependency:", $1; bad=1 }
+            END { exit bad }' linked-libraries.txt
+          nm -gU "$binary" > linked-symbols.txt
+          grep -Eq ' [Tt] _SDL_Init$' linked-symbols.txt
+          grep -Eq ' [Tt] _cairo_create$' linked-symbols.txt
+      - name: Launch standalone app on macOS
+        run: |
+          codesign --force --sign - build/taskmgr.app
+          codesign --verify --strict build/taskmgr.app
+          stage=$(mktemp -d)
+          ditto build/taskmgr.app "$stage/taskmgr.app"
+          env -i HOME="$HOME" PATH=/usr/bin:/bin TMPDIR="$RUNNER_TEMP" \
+            SDL_VIDEODRIVER=cocoa SDL_RENDER_DRIVER=software \
+            TASKMGR_EXPECT_NETWORK=1 TASKMGR_EXPECT_SESSIONS=1 \
+            TASKMGR_SCREENSHOT_PREFIX="$stage/view" \
+            "$stage/taskmgr.app/Contents/MacOS/taskmgr" --smoke-test
+          test -s "$stage/view-3.png"
+          test -s "$stage/view-4.png"
+          ditto -c -k --keepParent "$stage/taskmgr.app" OpenTaskMan-macos.zip
       - uses: actions/upload-artifact@v4
         with:
           name: OpenTaskMan-macos
