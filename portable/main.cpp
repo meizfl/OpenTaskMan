@@ -2733,7 +2733,7 @@ int main(int argc, char** argv)
 
     SDL_Window* window = nullptr;
     SDL_Renderer* renderer = nullptr;
-    if (!SDL_CreateWindowAndRenderer("OpenTaskMan", 700, 422,
+    if (!SDL_CreateWindowAndRenderer("OpenTaskMan", 394, 510,
             SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
             (smoke ? SDL_WINDOW_HIDDEN : 0), &window, &renderer)) {
         SDL_Log("Window initialization failed: %s", SDL_GetError());

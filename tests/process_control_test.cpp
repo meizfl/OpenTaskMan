@@ -32,6 +32,37 @@ namespace {
 
 #ifdef _WIN32
 
+class ScopedUnprivilegedProcessAccess {
+public:
+    bool disable_debug_privilege()
+    {
+        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token_))
+            return false;
+        TOKEN_PRIVILEGES disabled{};
+        disabled.PrivilegeCount = 1;
+        if (!LookupPrivilegeValueW(nullptr, L"SeDebugPrivilege", &disabled.Privileges[0].Luid))
+            return false;
+        DWORD previous_size{};
+        if (!AdjustTokenPrivileges(token_, FALSE, &disabled, sizeof(previous_), &previous_, &previous_size))
+            return false;
+        const auto status = GetLastError();
+        return status == ERROR_SUCCESS || status == ERROR_NOT_ALL_ASSIGNED;
+    }
+
+    ~ScopedUnprivilegedProcessAccess()
+    {
+        if (token_) {
+            if (previous_.PrivilegeCount)
+                AdjustTokenPrivileges(token_, FALSE, &previous_, 0, nullptr, nullptr);
+            CloseHandle(token_);
+        }
+    }
+
+private:
+    HANDLE token_{};
+    TOKEN_PRIVILEGES previous_{};
+};
+
 class Child {
 public:
     explicit Child(bool deny_changes = false)
@@ -267,6 +298,8 @@ TEST_CASE("The kernel can deny changes even when the process identity is known")
 {
     ProcessControl control;
 #ifdef _WIN32
+    ScopedUnprivilegedProcessAccess permissions;
+    REQUIRE(permissions.disable_debug_privilege());
     Child child(true);
     const auto id = child.identity();
     const auto access = control.get_process_capabilities(id);
