@@ -1,0 +1,82 @@
+name: Build and test
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { cc: gcc, cxx: g++ }
+          - { cc: clang, cxx: clang++ }
+    env:
+      CC: ${{ matrix.cc }}
+      CXX: ${{ matrix.cxx }}
+    steps:
+      - name: Install build tools
+        run: pacman -Syu --noconfirm --needed git cmake clang mingw-w64-gcc sdl3 cairo libxcb wayland
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+      - name: Build
+        run: cmake --build build --parallel 2
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-sdl3
+            mingw-w64-ucrt-x86_64-cairo
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+      - name: Build
+        run: cmake --build build --parallel 2
+      - name: Test native Windows providers and views
+        env:
+          TASKMGR_EXPECT_NETWORK: "1"
+          TASKMGR_EXPECT_SESSIONS: "1"
+        run: ctest --test-dir build --output-on-failure
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: brew install sdl3 cairo pkgconf
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+      - name: Build
+        run: cmake --build build --parallel 2
+      - name: Test native macOS providers and views
+        env:
+          TASKMGR_EXPECT_NETWORK: "1"
+          TASKMGR_EXPECT_SESSIONS: "1"
+          TASKMGR_EXPECT_CPU_CORES: "1"
+        run: ctest --test-dir build --output-on-failure
+      - name: Archive the macOS app
+        run: ditto -c -k --keepParent build/taskmgr.app OpenTaskMan-macos.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenTaskMan-macos
+          path: OpenTaskMan-macos.zip
+          if-no-files-found: error

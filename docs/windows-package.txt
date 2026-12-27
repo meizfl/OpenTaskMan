@@ -1,0 +1,9 @@
+OpenTaskMan for Windows x86-64
+
+Extract the complete archive and run taskmgr.exe. Keep the DLLs beside it.
+The libraries in this build come from the MSYS2 MinGW x64 repository.
+The licenses directory contains the runtime library notices.
+
+The executable icon matches the icon in Wine 11.23, programs/taskmgr/taskmgr.ico.
+Source: https://github.com/wine-mirror/wine/tree/wine-11.23/programs/taskmgr
+Wine project licenses: https://github.com/wine-mirror/wine/tree/wine-11.23

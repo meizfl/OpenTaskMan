@@ -1,0 +1,10 @@
+    .section .rodata
+    .balign 16
+    .globl opentaskman_wine_payload_begin
+    .globl opentaskman_wine_payload_end
+    .hidden opentaskman_wine_payload_begin
+    .hidden opentaskman_wine_payload_end
+opentaskman_wine_payload_begin:
+    .incbin "@wine_bridge@"
+opentaskman_wine_payload_end:
+    .section .note.GNU-stack,"",%progbits

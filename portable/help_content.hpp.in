@@ -1,0 +1,4 @@
+#pragma once
+namespace opentaskman::gui {
+inline constexpr char help_content[] = R"OTM_GUIDE(@help_content@)OTM_GUIDE";
+}
