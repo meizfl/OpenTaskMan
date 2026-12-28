@@ -1,6 +1,7 @@
 #include "native_network.hpp"
 
 #include <arpa/inet.h>
+#include <netinet/in.h>
 #include <ifaddrs.h>
 #include <net/if.h>
 #ifdef __APPLE__

@@ -12,6 +12,7 @@ TEST_CASE("BSD process control checks identity and operates on a real child")
     const pid_t child = fork();
     REQUIRE(child >= 0);
     if (!child) {
+        signal(SIGTERM, SIG_DFL);
         for (;;)
             pause();
     }
