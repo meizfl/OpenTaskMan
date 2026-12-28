@@ -255,9 +255,13 @@ jobs:
           - **macOS 13 or later:** Extract the universal ZIP and open `OpenTaskMan.app`. It supports Intel and Apple Silicon, with SDL3 and Cairo statically linked. The app is ad hoc signed and has no Apple notarization.
           - **SHA256SUMS:** SHA-256 checksums for all four downloads.
           NOTES
-          gh release create "$RELEASE_TAG" --target "$RELEASE_COMMIT" \
-            --title "OpenTaskMan $RELEASE_TAG" --notes-file ../release-notes.md \
-            OpenTaskMan-linux-x86_64 OpenTaskMan-windows-x86_64.exe \
-            OpenTaskMan-windows-x86_64.zip OpenTaskMan-macos-universal.zip SHA256SUMS
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            test "$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq .object.sha)" = "$RELEASE_COMMIT"
+          else
+            gh release create "$RELEASE_TAG" --target "$RELEASE_COMMIT" \
+              --title "OpenTaskMan $RELEASE_TAG" --notes-file ../release-notes.md \
+              OpenTaskMan-linux-x86_64 OpenTaskMan-windows-x86_64.exe \
+              OpenTaskMan-windows-x86_64.zip OpenTaskMan-macos-universal.zip SHA256SUMS
+          fi
           gh release view "$RELEASE_TAG" --json url,tagName,isDraft,assets \
             --jq '{url, tagName, isDraft, assets: [.assets[].name]}'
