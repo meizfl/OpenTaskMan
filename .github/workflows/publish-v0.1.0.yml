@@ -1,0 +1,176 @@
+name: Publish OpenTaskMan v0.1.0
+
+on:
+  push:
+    branches: [release/v0.1.0]
+    paths: [.github/workflows/publish-v0.1.0.yml]
+
+permissions:
+  contents: read
+
+env:
+  RELEASE_COMMIT: 8aabffb3f9ecb7e7449eb58fb2942787f4d91452
+  RELEASE_TAG: v0.1.0
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - name: Install build tools
+        run: pacman -Syu --noconfirm --needed file git cmake clang mingw-w64-gcc sdl3 cairo libxcb wayland
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_COMMIT }}
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+      - name: Build
+        run: cmake --build build --parallel 2
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Stage the Linux ELF
+        run: |
+          file build/taskmgr
+          readelf -h build/taskmgr | awk '/Machine:/ && /X86-64/{found=1} END{exit !found}'
+          install -m 755 build/taskmgr OpenTaskMan-linux-x86_64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: OpenTaskMan-linux-x86_64
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_COMMIT }}
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-sdl3
+            mingw-w64-ucrt-x86_64-cairo
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+      - name: Build
+        run: cmake --build build --parallel 2
+      - name: Test native Windows providers and views
+        env:
+          TASKMGR_EXPECT_NETWORK: "1"
+          TASKMGR_EXPECT_SESSIONS: "1"
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Stage the Windows executable and its DLL imports
+        env:
+          TASKMGR_EXPECT_NETWORK: "1"
+          TASKMGR_EXPECT_SESSIONS: "1"
+        run: |
+          set -euo pipefail
+          mkdir -p package/OpenTaskMan/licenses dist
+          stage="$PWD/package/OpenTaskMan"
+          cp build/taskmgr.exe "$stage/"
+          cp LICENSE "$stage/licenses/OpenTaskMan.txt"
+          cp docs/windows-package.txt "$stage/README.txt"
+          pacman -Q > "$stage/licenses/MSYS2-package-versions.txt"
+          shopt -s nocasematch
+          pending=("$stage/taskmgr.exe")
+          for ((i=0; i<${#pending[@]}; i++)); do
+            objdump -p "${pending[i]}" > imports.txt
+            while read -r dll; do
+              [[ -f "$stage/$dll" ]] && continue
+              if [[ -f "/ucrt64/bin/$dll" ]]; then
+                cp "/ucrt64/bin/$dll" "$stage/$dll"
+                pending+=("$stage/$dll")
+                owner=$(pacman -Qoq "/ucrt64/bin/$dll")
+                test -n "$owner"
+                if [[ -d "/ucrt64/share/licenses/$owner" ]]; then
+                  cp -R "/ucrt64/share/licenses/$owner" "$stage/licenses/"
+                fi
+              elif [[ $dll != api-ms-win-*.dll && $dll != ext-ms-win-*.dll ]]; then
+                test -f "/c/Windows/System32/$dll"
+              fi
+            done < <(awk '/DLL Name:/{print $3}' imports.txt)
+          done
+          (cd "$stage" && PATH=/usr/bin:/c/Windows/System32 ./taskmgr.exe --smoke-test)
+          cp "$stage/taskmgr.exe" dist/OpenTaskMan-windows-x86_64.exe
+      - name: Archive the Windows package
+        shell: pwsh
+        run: Compress-Archive -Path package/OpenTaskMan -DestinationPath dist/OpenTaskMan-windows-x86_64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: release
+      - name: Confirm the macOS universal launch results
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/52195850383/jobs" > macos-jobs.json
+          jq -e '[
+            .jobs[] | select(.conclusion == "success") | .name
+          ] | sort == [
+            "Assemble universal macOS app",
+            "Launch universal macOS app (arm64)",
+            "Launch universal macOS app (x86_64)"
+          ]' macos-jobs.json
+          gh api "repos/$GITHUB_REPOSITORY/compare/99418fc...$RELEASE_COMMIT" \
+            --jq '.files[].filename' > macos-source-diff.txt
+          if grep -Ev '^(\.github/workflows/foundation\.yml|scripts/verify-macos-app\.sh)$' macos-source-diff.txt; then
+            exit 1
+          fi
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52195850383
+          name: OpenTaskMan-macos-universal
+          path: release
+      - name: Verify the assets and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd release
+          test -s OpenTaskMan-linux-x86_64
+          test -s OpenTaskMan-windows-x86_64.exe
+          unzip -tq OpenTaskMan-windows-x86_64.zip
+          unzip -p OpenTaskMan-windows-x86_64.zip OpenTaskMan/taskmgr.exe | cmp - OpenTaskMan-windows-x86_64.exe
+          unzip -tq OpenTaskMan-macos-universal.zip
+          sha256sum OpenTaskMan-* > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          cat > ../release-notes.md <<'NOTES'
+          First OpenTaskMan release from `main`.
+
+          - **Linux x86_64:** Download the ELF, run `chmod +x OpenTaskMan-linux-x86_64`, then launch it. Requires compatible system SDL3, Cairo, XCB, Wayland and C++ runtime libraries.
+          - **Windows x86_64:** Extract the ZIP and run `taskmgr.exe` inside it. The standalone EXE requires the same DLLs alongside it.
+          - **macOS 13 or later:** Extract the universal ZIP and open `OpenTaskMan.app`. It supports Intel and Apple Silicon, with SDL3 and Cairo statically linked. The app is ad hoc signed and has no Apple notarization.
+          - **SHA256SUMS:** SHA-256 checksums for all four downloads.
+          NOTES
+          gh release create "$RELEASE_TAG" --target "$RELEASE_COMMIT" \
+            --title "OpenTaskMan $RELEASE_TAG" --notes-file ../release-notes.md \
+            OpenTaskMan-linux-x86_64 OpenTaskMan-windows-x86_64.exe \
+            OpenTaskMan-windows-x86_64.zip OpenTaskMan-macos-universal.zip SHA256SUMS
+          gh release view "$RELEASE_TAG" --json url,tagName,isDraft,assets \
+            --jq '{url, tagName, isDraft, assets: [.assets[].name]}'
