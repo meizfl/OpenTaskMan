@@ -1,0 +1,6 @@
+#pragma once
+
+namespace opentaskman::gui {
+inline constexpr char build_version[] = "@PROJECT_VERSION@";
+inline constexpr char build_branch[] = "@opentaskman_branch@";
+}

@@ -1,5 +1,25 @@
 cmake_minimum_required(VERSION 3.20)
-project(OpenTaskMan LANGUAGES C CXX)
+project(OpenTaskMan VERSION 0.2.1 LANGUAGES C CXX)
+
+set(OPENTASKMAN_GIT_BRANCH "" CACHE STRING "Override the source branch shown in About")
+set(opentaskman_branch "${OPENTASKMAN_GIT_BRANCH}")
+if(NOT opentaskman_branch)
+    find_package(Git QUIET)
+    if(Git_FOUND AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git")
+        execute_process(COMMAND "${GIT_EXECUTABLE}" symbolic-ref --quiet --short HEAD
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+            OUTPUT_VARIABLE opentaskman_branch OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    endif()
+    if(NOT opentaskman_branch AND "$ENV{GITHUB_REF_TYPE}" STREQUAL "branch")
+        set(opentaskman_branch "$ENV{GITHUB_REF_NAME}")
+    endif()
+    if(NOT opentaskman_branch)
+        set(opentaskman_branch "Unknown")
+    endif()
+endif()
+string(REPLACE "\\" "\\\\" opentaskman_branch "${opentaskman_branch}")
+string(REPLACE [["]] [[\"]] opentaskman_branch "${opentaskman_branch}")
+configure_file(portable/build_info.hpp.in build_info.hpp @ONLY)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

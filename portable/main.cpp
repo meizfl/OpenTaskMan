@@ -15,6 +15,7 @@
 #include <array>
 #include <future>
 #include <span>
+#include <string_view>
 #include <utility>
 #include "opentaskman/core/models.hpp"
 
@@ -27,12 +28,12 @@
 
 enum { ROW = 14, APP_ROW = 18, HEADER = 76, FOOTER = 70 };
 enum { APPLICATIONS, PROCESSES, SERVICES, PERFORMANCE, NETWORKING, SESSIONS, PAGE_COUNT };
-static constexpr int tab_x[] = {6, 79, 136, 188, 254, 328, 367};
+static constexpr int tab_x[] = {6, 79, 137, 190, 265, 334, 368};
 static constexpr int NETWORK_FOOTER = 112;
 enum { BY_NAME, BY_PID, BY_CPU, BY_TIME, BY_MEMORY, COLUMN_COUNT };
 enum class Flyout { none, speed, cpu, columns, priority, theme };
 using opentaskman::gui::Theme;
-enum class ContextMenu { none, process, application, application_background, session };
+enum class ContextMenu { none, process, application, application_background, session, service };
 enum class ApplicationView { large, small, details };
 
 struct App {
@@ -55,6 +56,7 @@ struct App {
     int first_network;
     int first_service;
     int service_sort;
+    std::optional<std::pair<std::string, std::string>> selected_service_key;
     std::optional<opentaskman::platform::Services> services;
     int first_session;
     std::string selected_session_id;
@@ -253,6 +255,29 @@ static const opentaskman::core::SessionInfo* selected_session(const App* app)
     return found == sample->data.end() ? nullptr : &*found;
 }
 
+static auto service_key(const opentaskman::platform::Service& row)
+{
+    return std::pair{std::string_view(row.name), std::string_view(row.group)};
+}
+
+static const opentaskman::platform::Service* selected_service(const App* app)
+{
+    const auto* rows = app->services ? app->services->value() : nullptr;
+    if (!rows || !app->selected_service_key)
+        return nullptr;
+    const auto& [name, group] = *app->selected_service_key;
+    const auto found = std::ranges::find(*rows, std::pair{std::string_view(name), std::string_view(group)}, service_key);
+    return found == rows->end() ? nullptr : &*found;
+}
+
+static void select_service(App* app, const opentaskman::platform::Service* row)
+{
+    if (row)
+        app->selected_service_key.emplace(row->name, row->group);
+    else
+        app->selected_service_key.reset();
+}
+
 static bool apply_snapshot(App* app, opentaskman::gui::CollectedSnapshot& report)
 {
     if (report.applications)
@@ -262,6 +287,8 @@ static bool apply_snapshot(App* app, opentaskman::gui::CollectedSnapshot& report
     if (report.services) {
         app->services = std::move(report.services);
         sort_services(app);
+        if (!selected_service(app))
+            app->selected_service_key.reset();
     }
     if (report.sessions) {
         app->sessions = std::move(report.sessions);
@@ -846,7 +873,7 @@ enum class MenuAction {
     new_refresh, speed_menu, cpu_menu, column_menu, kernel_times, cpu, per_cpu, theme_menu, theme_system, theme_light, theme_dark,
     large_icons, small_icons, details, help, about,
     tile_h, tile_v, minimize, maximize, cascade, bring, switch_to, end_task, go_to_process,
-    end_process, end_tree, debug, priority_menu, affinity, debug_channels, copy_session_user, copy_session_id,
+    end_process, end_tree, debug, priority_menu, affinity, debug_channels, copy_session_user, copy_session_id, copy_service_name, copy_service_pid,
     low, below_normal, normal, above_normal, high, realtime,
     faster, regular, slower, very_slow, pause, col_name, col_pid, col_cpu, col_time, col_memory
 };
@@ -906,6 +933,10 @@ static constexpr MenuItem session_context[] = {
     {"Copy User Name", Action::copy_session_user}, {"Copy Session ID", Action::copy_session_id},
     {"", Action::separator}, {"Refresh Now", Action::new_refresh}
 };
+static constexpr MenuItem service_context[] = {
+    {"Copy Service Name", Action::copy_service_name}, {"Copy PID", Action::copy_service_pid},
+    {"", Action::separator}, {"Refresh Now", Action::new_refresh}
+};
 static constexpr MenuItem speed_items[] = {
     {"High (0.5 s)", Action::faster}, {"Normal (1 s)", Action::regular}, {"Low (2 s)", Action::slower},
     {"Very low (5 s)", Action::very_slow}, {"Paused", Action::pause}
@@ -955,6 +986,7 @@ static std::span<const MenuItem> main_menu(const App* app)
     case ContextMenu::application: return application_context;
     case ContextMenu::application_background: return application_background;
     case ContextMenu::session: return session_context;
+    case ContextMenu::service: return service_context;
     case ContextMenu::none: break;
     }
     switch (app->menu) {
@@ -1037,6 +1069,11 @@ static bool menu_enabled(const App* app, Action action)
                 return action == Action::minimize ? entry.can_minimize : entry.can_maximize;
             });
     case Action::go_to_process: return app->selected_application.pid != 0;
+    case Action::copy_service_name: return selected_service(app) != nullptr;
+    case Action::copy_service_pid: {
+        const auto* row = selected_service(app);
+        return row && row->pid;
+    }
     case Action::copy_session_id: return selected_session(app) != nullptr;
     case Action::copy_session_user: {
         const auto* row = selected_session(app);
@@ -1280,6 +1317,34 @@ static void scroll_services(App* app, int height, int delta)
                                   std::max(0, count - visible_session_rows(height)));
 }
 
+static bool select_service_row(App* app, int width, int height, int x, int y)
+{
+    if (app->page != SERVICES || x < 22 || x >= width - 16 || y < HEADER ||
+        y >= HEADER + visible_session_rows(height) * APP_ROW)
+        return false;
+    scroll_services(app, height, 0);
+    const auto* rows = app->services ? app->services->value() : nullptr;
+    const auto index = static_cast<std::size_t>(app->first_service + (y - HEADER) / APP_ROW);
+    select_service(app, rows && index < rows->size() ? &(*rows)[index] : nullptr);
+    return selected_service(app) != nullptr;
+}
+
+static void move_service_selection(App* app, int height, SDL_Keycode key)
+{
+    const auto* rows = app->services ? app->services->value() : nullptr;
+    if (!rows || rows->empty())
+        return;
+    const auto* current = selected_service(app);
+    scroll_services(app, height, 0);
+    const int last = static_cast<int>(rows->size()) - 1;
+    const int index = current ? static_cast<int>(current - rows->data()) : app->first_service;
+    const int next = key == SDLK_HOME ? 0 : key == SDLK_END ? last :
+                     current ? std::clamp(index + (key == SDLK_DOWN ? 1 : -1), 0, last) : index;
+    select_service(app, &(*rows)[next]);
+    if (const int visible = visible_session_rows(height); visible > 0)
+        app->first_service = std::clamp(app->first_service, std::max(0, next - visible + 1), next);
+}
+
 static std::array<int, 6> service_columns(int width)
 {
     const int available = width - 49;
@@ -1308,14 +1373,19 @@ static void draw_services(App* app, cairo_t* cr, int width, int height)
     }
     const int last = std::min(static_cast<int>(rows->size()),
                               app->first_service + visible_session_rows(height));
+    const auto* selected = selected_service(app);
     for (int i = app->first_service; i < last; ++i) {
         const auto& row = (*rows)[i];
         const auto pid = row.pid ? std::to_string(row.pid) : "—";
         const std::array cells{row.name.c_str(), pid.c_str(), row.description.c_str(),
                                row.state.c_str(), row.group.c_str()};
-        const int baseline = HEADER + (i - app->first_service) * APP_ROW + 13;
+        const int y = HEADER + (i - app->first_service) * APP_ROW;
+        const int baseline = y + 13;
+        const unsigned ink = &row == selected ? 0xffffff : 0x151515;
+        if (&row == selected)
+            box(cr, 22, y, width - 39, APP_ROW, 0x0a64ad);
         for (std::size_t col = 0; col < cells.size(); ++col)
-            clipped_label(cr, x[col], baseline, x[col + 1] - x[col] - 3, cells[col], 0x151515);
+            clipped_label(cr, x[col], baseline, x[col + 1] - x[col] - 3, cells[col], ink);
     }
 }
 
@@ -1664,6 +1734,8 @@ static void open_context_menu(App* app, int width, int height, int x, int y)
     close_menus(app);
     if (select_process_row(app, width, height, x, y)) {
         app->context_menu = ContextMenu::process;
+    } else if (select_service_row(app, width, height, x, y)) {
+        app->context_menu = ContextMenu::service;
     } else if (select_session_row(app, width, height, x, y)) {
         app->context_menu = ContextMenu::session;
     } else if (app->page == APPLICATIONS && x >= 22 && x < width - 16 &&
@@ -2233,6 +2305,14 @@ static void activate_menu(App* app, SDL_Window* window, int height, Action actio
     case Action::bring: act_on_application(app, false); break;
     case Action::end_task: act_on_application(app, true); break;
     case Action::go_to_process: go_to_process(app, height); break;
+    case Action::copy_service_name:
+    case Action::copy_service_pid:
+        if (const auto* row = selected_service(app)) {
+            const auto text = action == Action::copy_service_pid ? std::to_string(row->pid) : row->name;
+            if (!SDL_SetClipboardText(text.c_str()))
+                snprintf(app->status, sizeof(app->status), "Could not copy service information: %s", SDL_GetError());
+        }
+        break;
     case Action::copy_session_id:
     case Action::copy_session_user:
         if (const auto* row = selected_session(app)) {
@@ -2298,6 +2378,8 @@ static void open_keyboard_context(App* app)
     if (app->page == PROCESSES && app->selected.pid) {
         refresh_process_access(app);
         app->context_menu = ContextMenu::process;
+    } else if (app->page == SERVICES && selected_service(app)) {
+        app->context_menu = ContextMenu::service;
     } else if (app->page == SESSIONS && selected_session(app)) {
         app->context_menu = ContextMenu::session;
     } else if (app->page == APPLICATIONS) {
@@ -2367,6 +2449,8 @@ static void click(App* app, SDL_Window* window, int width, int height, int x, in
             app->service_sort = x < columns[1] ? 0 : app->service_sort > 0 ? -1 : 1;
             app->first_service = 0;
             sort_services(app);
+        } else {
+            select_service_row(app, width, height, x, y);
         }
         return;
     }
@@ -2571,6 +2655,35 @@ static bool check_sessions_menu(App* app, SDL_Window* window, opentaskman::gui::
     click(app, window, width, height, menu.x + 20, menu.row_top(1) + 5, false);
     char* clipboard = SDL_GetClipboardText();
     const bool copied = clipboard && strcmp(clipboard, "test-1") == 0;
+    SDL_free(clipboard);
+    return copied && app->context_menu == ContextMenu::none;
+}
+
+static bool check_services_menu(App* app, SDL_Window* window, opentaskman::gui::CairoFrame& frame)
+{
+    app->services = opentaskman::platform::Services::success({
+        {"first", 42, {}, "Running", "system"}, {"second", 0, {}, "Active", "system"}
+    });
+    app->service_sort = 0;
+    int width, height;
+    if (!SDL_GetWindowSize(window, &width, &height))
+        return false;
+    select_page(app, SERVICES);
+    click(app, window, width, height, 30, HEADER + 5, false);
+    if (!selected_service(app) || selected_service(app)->name != "first")
+        return false;
+    move_service_selection(app, height, SDLK_DOWN);
+    open_keyboard_context(app);
+    if (app->context_menu != ContextMenu::service || menu_enabled(app, Action::copy_service_pid))
+        return false;
+    open_context_menu(app, width, height, 30, HEADER + 5);
+    if (app->context_menu != ContextMenu::service || !menu_enabled(app, Action::copy_service_pid) ||
+        !render(app, frame, window))
+        return false;
+    const auto menu = root_popup(app, width, height);
+    click(app, window, width, height, menu.x + 20, menu.row_top(1) + 5, false);
+    char* clipboard = SDL_GetClipboardText();
+    const bool copied = clipboard && strcmp(clipboard, "42") == 0;
     SDL_free(clipboard);
     return copied && app->context_menu == ContextMenu::none;
 }
@@ -2781,7 +2894,8 @@ static int run(SDL_Window* window, SDL_Renderer* renderer, bool smoke)
         }
     }
     if (smoke && ok)
-        ok = check_classic_menus(&app, window, frame) && check_sessions_menu(&app, window, frame);
+        ok = check_classic_menus(&app, window, frame) && check_sessions_menu(&app, window, frame) &&
+             check_services_menu(&app, window, frame);
 #ifdef __linux__
     if (smoke && ok)
         if (const char* wine_pid = SDL_getenv("TASKMGR_WINE_LINUX_PID"))
@@ -2883,10 +2997,13 @@ static int run(SDL_Window* window, SDL_Renderer* renderer, bool smoke)
                     app.status[0] = '\0';
                     request_refresh(&app);
                     redraw = true;
-                } else if (app.page == SESSIONS && !app.menu && app.context_menu == ContextMenu::none &&
+                } else if ((app.page == SESSIONS || app.page == SERVICES) && !app.menu && app.context_menu == ContextMenu::none &&
                            (event.key.key == SDLK_UP || event.key.key == SDLK_DOWN ||
                             event.key.key == SDLK_HOME || event.key.key == SDLK_END)) {
-                    move_session_selection(&app, height, event.key.key);
+                    if (app.page == SERVICES)
+                        move_service_selection(&app, height, event.key.key);
+                    else
+                        move_session_selection(&app, height, event.key.key);
                     redraw = true;
                 } else if (event.key.key == SDLK_PAGEUP || event.key.key == SDLK_PAGEDOWN) {
                     int direction = event.key.key == SDLK_PAGEUP ? -1 : 1;

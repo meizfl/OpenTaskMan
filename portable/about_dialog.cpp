@@ -1,6 +1,7 @@
 #include "format_bytes.hpp"
 #include "theme.hpp"
 #include "about_dialog.hpp"
+#include "build_info.hpp"
 
 #include <SDL3/SDL.h>
 #include <cstdio>
@@ -8,7 +9,7 @@
 namespace opentaskman::gui {
 namespace {
 
-constexpr int width = 418, height = 298;
+constexpr int width = 418, height = 336;
 constexpr int okay_x = width - 86, okay_y = height - 36;
 
 void fill(cairo_t* cr, int x, int y, int w, int h, unsigned color)
@@ -95,7 +96,15 @@ void AboutDialog::paint(cairo_t* cr) const
     fill(cr, 16, 88, width - 32, 1, 0xa5a5a5);
 
     label(cr, 27, 116, "System task and resource monitor", 14);
-    label(cr, 27, 139, "Host system", 12, true);
+    label(cr, 27, 139, "Version");
+    label(cr, 159, 139, build_version);
+    label(cr, 27, 158, "Git branch");
+    cairo_save(cr);
+    cairo_rectangle(cr, 159, 144, width - 174, 18);
+    cairo_clip(cr);
+    label(cr, 159, 158, build_branch);
+    cairo_restore(cr);
+    label(cr, 27, 177, "Host system", 12, true);
     char cpus[36], memory[36];
     if (host_.logical_cpus)
         snprintf(cpus, sizeof(cpus), "%d", *host_.logical_cpus);
@@ -106,7 +115,7 @@ void AboutDialog::paint(cairo_t* cr) const
     const char* const labels[] = {"Operating system", "Version / kernel", "Architecture", "Logical CPUs", "Physical memory"};
     const char* const values[] = {host_.os.c_str(), host_.release.c_str(), host_.architecture.c_str(), cpus, memory};
     for (int i = 0; i < 5; ++i) {
-        const int y = 161 + i * 19;
+        const int y = 199 + i * 19;
         label(cr, 27, y, labels[i]);
         cairo_save(cr);
         cairo_rectangle(cr, 159, y - 14, width - 174, 18);
