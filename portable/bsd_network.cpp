@@ -3,8 +3,10 @@
 #include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <net/if.h>
+#ifdef __APPLE__
 #include <net/route.h>
 #include <sys/sysctl.h>
+#endif
 
 #include <cerrno>
 #include <cstring>
@@ -16,6 +18,7 @@ namespace {
 
 using namespace core;
 
+#ifdef __APPLE__
 std::map<unsigned, if_data64> traffic_counters()
 {
     int mib[] = {CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0};
@@ -48,6 +51,8 @@ std::map<unsigned, if_data64> traffic_counters()
     }
     return {};
 }
+
+#endif
 
 const unsigned char* address_bytes(const sockaddr* address, int family)
 {
@@ -90,10 +95,12 @@ core::Result<core::Sample<std::vector<core::NetworkInterfaceInfo>>> NetworkProvi
         const auto error = std::error_code(errno, std::generic_category());
         const auto code = error == std::errc::permission_denied ? ErrorCode::permission_denied
                                                                 : ErrorCode::system_failure;
-        return Reply::failure({code, "Could not enumerate macOS interfaces: " + error.message(), error});
+        return Reply::failure({code, "Could not enumerate network interfaces: " + error.message(), error});
     }
     const std::unique_ptr<ifaddrs, decltype(&freeifaddrs)> interfaces(raw, freeifaddrs);
+#ifdef __APPLE__
     const auto counters = traffic_counters();
+#endif
     std::map<std::string, NetworkInterfaceInfo> by_name;
     for (const auto* item = interfaces.get(); item; item = item->ifa_next) {
         if (!item->ifa_name)
@@ -105,17 +112,27 @@ core::Result<core::Sample<std::vector<core::NetworkInterfaceInfo>>> NetworkProvi
             row.name = item->ifa_name;
             row.operational = (item->ifa_flags & (IFF_UP | IFF_RUNNING)) == (IFF_UP | IFF_RUNNING);
             row.addresses.emplace();
+#ifdef __APPLE__
             if (const auto data = counters.find(index); data != counters.end()) {
                 const auto& it = data->second;
                 row.counters = NetworkCounters{it.ifi_ibytes, it.ifi_obytes, it.ifi_ipackets, it.ifi_opackets};
                 if (it.ifi_baudrate && !(item->ifa_flags & IFF_LOOPBACK))
                     row.link_speed_bps = it.ifi_baudrate;
             }
+#endif
         }
         if (!item->ifa_addr)
             continue;
         const int family = item->ifa_addr->sa_family;
         const auto* data = address_bytes(item->ifa_addr, family);
+#ifndef __APPLE__
+        if (family == AF_LINK && item->ifa_data) {
+            const auto& it = *static_cast<const struct if_data*>(item->ifa_data);
+            row.counters = NetworkCounters{it.ifi_ibytes, it.ifi_obytes, it.ifi_ipackets, it.ifi_opackets};
+            if (it.ifi_baudrate && !(item->ifa_flags & IFF_LOOPBACK))
+                row.link_speed_bps = it.ifi_baudrate;
+        }
+#endif
         char address[INET6_ADDRSTRLEN];
         if (data && inet_ntop(family, data, address, sizeof(address)))
             row.addresses->push_back({address, prefix_length(item->ifa_netmask, family)});

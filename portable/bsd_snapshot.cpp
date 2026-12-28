@@ -1,5 +1,6 @@
 #include "process.h"
 #include "applications.h"
+#include "bsd_identity.hpp"
 
 #include <SDL3/SDL.h>
 #include <cstdio>
@@ -43,6 +44,8 @@ bool system_snapshot(Snapshot* snapshot)
                         &process.parent_pid, &owner, &rss, process.name) != 5)
             continue;
         process.owned = owner == uid;
+        process.started = opentaskman::platform::bsd_process_start(process.pid);
+        process.has_identity = process.started != 0;
         process.rss = rss * 1024;
         process.has_rss = true;
         if (!snapshot_add(snapshot, process)) {

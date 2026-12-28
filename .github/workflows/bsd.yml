@@ -1,0 +1,61 @@
+name: BSD Services, Networking and process control
+
+on:
+  push:
+    branches: [main, 'ci/bsd-*']
+    paths: [.github/workflows/bsd.yml, CMakeLists.txt, 'portable/**', 'tests/**']
+  pull_request:
+    paths: [.github/workflows/bsd.yml, CMakeLists.txt, 'portable/**', 'tests/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bsd:
+    name: ${{ matrix.os }} ${{ matrix.version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: openbsd, version: '8.0' }
+          - { os: netbsd, version: '11.0' }
+          - { os: dragonflybsd, version: '6.4.2' }
+          - { os: freebsd, version: '15.2' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cross-platform-actions/action@v1.9.0
+        with:
+          operating_system: ${{ matrix.os }}
+          version: ${{ matrix.version }}
+          run: |
+            set -eu
+            case "$(uname -s)" in
+              OpenBSD)
+                sudo pkg_add cmake ninja sdl3 cairo
+                export PKG_CONFIG_PATH=/usr/X11R6/lib/pkgconfig
+                sudo rcctl check sshd
+                ;;
+              NetBSD)
+                export PATH="/usr/pkg/bin:/usr/pkg/sbin:$PATH"
+                export PKG_CONFIG_PATH=/usr/X11R7/lib/pkgconfig
+                sudo pkgin -y install cmake ninja pkgconf SDL3 cairo
+                sudo /usr/sbin/service sshd status
+                ;;
+              DragonFly)
+                sudo pkg install -y cmake ninja pkgconf sdl3 cairo libxcb gcc13
+                export CC=gcc13 CXX=g++13
+                sudo service sshd status
+                ;;
+              FreeBSD)
+                sudo pkg install -y cmake ninja pkgconf sdl3 cairo libxcb
+                sudo sysrc sshd_enable=YES
+                sudo service sshd status
+                ;;
+            esac
+            cmake -S . -B build-bsd -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+            cmake --build build-bsd --parallel 2
+            TASKMGR_EXPECT_SERVICES=1 TASKMGR_EXPECT_SERVICE_NAME=sshd TASKMGR_EXPECT_NETWORK=1 \
+              ctest --test-dir build-bsd --output-on-failure

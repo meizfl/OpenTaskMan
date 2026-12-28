@@ -76,7 +76,7 @@ SnapshotWorker::Collect make_system_collector()
 #ifdef OPENTASKMAN_USE_LINUX_PROVIDER
             core::INetworkProvider& provider = backend;
             output.network = provider.list_interfaces();
-#elif defined(_WIN32) || defined(__APPLE__)
+#elif defined(_WIN32) || defined(__APPLE__) || defined(OPENTASKMAN_BSD)
             platform::NetworkProvider provider;
             output.network = provider.list_interfaces();
 #else
