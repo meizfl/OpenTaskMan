@@ -1556,7 +1556,7 @@ static void draw(App *app, cairo_t *cr, int width, int height)
             button(cr, width - 225, bottom + 7, 102, "Switch To", app->selected_application.can_switch);
             button(cr, width - 118, bottom + 7, 102, "New Task...", true);
         } else {
-            const int search_width = std::min(230, width - 49);
+            const int search_width = width - 47;
             panel(cr, 26, 59, search_width, 19, 0xffffff,
                   app->process_search_focus ? 0x0a64ad : 0xadadad);
             clipped_label(cr, 31, 73, search_width - 10,
@@ -2583,7 +2583,7 @@ static void open_keyboard_context(App* app)
 static void click(App* app, SDL_Window* window, int width, int height, int x, int y, bool double_click)
 {
     if (app->process_search_focus &&
-        !(app->page == PROCESSES && y >= 59 && y < 78 && x >= 26 && x < 26 + std::min(230, width - 49))) {
+        !(app->page == PROCESSES && y >= 59 && y < 78 && x >= 26 && x < width - 21)) {
         app->process_search_focus = false;
         SDL_StopTextInput(window);
     }
@@ -2675,7 +2675,7 @@ static void click(App* app, SDL_Window* window, int width, int height, int x, in
         if (app->snapshot.count)
             SDL_qsort_r(app->snapshot.items, app->snapshot.count, sizeof(Process), display_order, app);
     } else if (app->page == PROCESSES && y >= 59 && y < 78 &&
-               x >= 26 && x < 26 + std::min(230, width - 49)) {
+               x >= 26 && x < width - 21) {
         app->process_search_focus = SDL_StartTextInput(window);
     } else if (app->page == PROCESSES && y >= 82 && y < PROCESS_HEADER) {
         const auto columns = process_columns(app, width);
