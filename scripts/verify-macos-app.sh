@@ -11,7 +11,7 @@ architecture=$2
 test "$(uname -m)" = "$architecture"
 
 binary="$app/Contents/MacOS/taskmgr"
-lipo -verify_arch "$architecture" "$binary"
+lipo "$binary" -verify_arch "$architecture"
 codesign --verify --strict "$app"
 otool -arch "$architecture" -L "$binary" |
     awk 'NR > 1 { print } NR > 1 && $1 !~ "^(/usr/lib/|/System/Library/)" {
