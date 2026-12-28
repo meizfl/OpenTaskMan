@@ -1,0 +1,187 @@
+name: Recover v0.2.2 on an alternate macOS runner
+
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/recover-v0.2.2.yml]
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  RELEASE_COMMIT: a7d4ca55e44a1c74dab10683103a96cdf6b6fa7d
+  RELEASE_TAG: v0.2.2
+
+jobs:
+  macos:
+    name: Build macOS (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: arm64, runner: macos-26 }
+    env:
+      OTM_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_COMMIT }}
+      - name: Install Meson
+        run: |
+          command -v ninja
+          command -v pkg-config
+          python3 -m venv "$RUNNER_TEMP/meson-venv"
+          "$RUNNER_TEMP/meson-venv/bin/python" -m pip install --disable-pip-version-check meson==1.10.1
+          echo "$RUNNER_TEMP/meson-venv/bin" >> "$GITHUB_PATH"
+      - name: Build static SDL3 and Cairo
+        run: |
+          test "$(uname -m)" = "$OTM_ARCH"
+          scripts/build-macos-static-deps.sh "$RUNNER_TEMP/opentaskman-static-deps"
+      - name: Configure
+        run: >-
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DOPENTASKMAN_GIT_BRANCH=main
+          -DCMAKE_OSX_ARCHITECTURES="$OTM_ARCH"
+          -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0
+          -DOPENTASKMAN_MACOS_STATIC_PREFIX="$RUNNER_TEMP/opentaskman-static-deps"
+      - name: Build
+        run: cmake --build build --parallel 2
+      - name: Test native macOS providers and views
+        env:
+          TASKMGR_EXPECT_NETWORK: "1"
+          TASKMGR_EXPECT_SESSIONS: "1"
+          TASKMGR_EXPECT_SERVICES: "1"
+          TASKMGR_EXPECT_CPU_CORES: "1"
+        run: ctest --test-dir build --output-on-failure
+      - name: Archive the architecture slice
+        run: ditto -c -k --keepParent build/taskmgr.app macos-slice.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-slice-${{ matrix.arch }}
+          path: macos-slice.zip
+          if-no-files-found: error
+
+  macos-universal:
+    name: Assemble universal macOS app
+    needs: macos
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: macos-slice-*
+          path: slices
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52311312607
+          name: macos-slice-x86_64
+          path: slices/macos-slice-x86_64
+      - name: Combine and sign the universal app
+        run: |
+          ditto -x -k slices/macos-slice-arm64/macos-slice.zip arm
+          ditto -x -k slices/macos-slice-x86_64/macos-slice.zip intel
+          ditto arm/taskmgr.app OpenTaskMan.app
+          lipo -create arm/taskmgr.app/Contents/MacOS/taskmgr intel/taskmgr.app/Contents/MacOS/taskmgr \
+            -output OpenTaskMan.app/Contents/MacOS/taskmgr
+          chmod 755 OpenTaskMan.app/Contents/MacOS/taskmgr
+          lipo OpenTaskMan.app/Contents/MacOS/taskmgr -verify_arch arm64 x86_64
+          lipo -info OpenTaskMan.app/Contents/MacOS/taskmgr
+          codesign --force --sign - OpenTaskMan.app
+          codesign --verify --strict OpenTaskMan.app
+          ditto -c -k --keepParent OpenTaskMan.app OpenTaskMan-macos-universal.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenTaskMan-macos-universal
+          path: OpenTaskMan-macos-universal.zip
+          if-no-files-found: error
+
+  macos-verify:
+    name: Launch universal macOS app (${{ matrix.arch }})
+    needs: macos-universal
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: arm64, runner: macos-26 }
+          - { arch: x86_64, runner: macos-15-intel }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_COMMIT }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: OpenTaskMan-macos-universal
+      - name: Verify static linkage and run through Cocoa
+        env:
+          OTM_ARCH: ${{ matrix.arch }}
+        run: |
+          stage=$(mktemp -d)
+          ditto -x -k OpenTaskMan-macos-universal.zip "$stage"
+          scripts/verify-macos-app.sh "$stage/OpenTaskMan.app" "$OTM_ARCH"
+
+  publish:
+    needs: macos-verify
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Confirm the tag points to a commit on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --jq .object.sha)" = "$RELEASE_COMMIT"
+          gh api "repos/$GITHUB_REPOSITORY/compare/$RELEASE_COMMIT...main" --jq .status |
+            grep -Ex 'identical|ahead'
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52311312607
+          pattern: release-*
+          merge-multiple: true
+          path: release
+      - uses: actions/download-artifact@v4
+        with:
+          name: OpenTaskMan-macos-universal
+          path: release
+      - name: Verify the assets and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd release
+          test -s OpenTaskMan-linux-x86_64
+          test -s OpenTaskMan-windows-x86_64.exe
+          unzip -tq OpenTaskMan-windows-x86_64.zip
+          unzip -p OpenTaskMan-windows-x86_64.zip OpenTaskMan/taskmgr.exe | cmp - OpenTaskMan-windows-x86_64.exe
+          unzip -tq OpenTaskMan-macos-universal.zip
+          sha256sum OpenTaskMan-* > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          cat > ../release-notes.md <<'NOTES'
+          OpenTaskMan v0.2.2 adds process search and network interface controls.
+
+          - Search Processes by name. Press Ctrl+F to focus the search field.
+          - Bring a network interface up or down from its context menu. The OS checks permissions and the app asks before bringing an interface down.
+          - Scrollable tables and dialogs use slim scrollbars that expand on hover or drag.
+          - Create New Task remembers four recent successful commands.
+          - Services abbreviates long text with ellipses, and the Users tab has more room for its label.
+
+          ## Downloads
+
+          - **Linux x86_64:** Download the ELF, run `chmod +x OpenTaskMan-linux-x86_64`, then launch it. Requires compatible system SDL3, Cairo, XCB, Wayland and C++ runtime libraries.
+          - **Windows x86_64:** Extract the ZIP and run `taskmgr.exe` inside it. The standalone EXE requires the same DLLs alongside it.
+          - **macOS 13 or later:** Extract the universal ZIP and open `OpenTaskMan.app`. It supports Intel and Apple Silicon, with SDL3 and Cairo statically linked. The app is ad hoc signed and has no Apple notarization.
+          - **SHA256SUMS:** SHA-256 checksums for all four downloads.
+          NOTES
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            test "$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq .object.sha)" = "$RELEASE_COMMIT"
+          else
+            gh release create "$RELEASE_TAG" --verify-tag \
+              --title "OpenTaskMan $RELEASE_TAG" --notes-file ../release-notes.md \
+              OpenTaskMan-linux-x86_64 OpenTaskMan-windows-x86_64.exe \
+              OpenTaskMan-windows-x86_64.zip OpenTaskMan-macos-universal.zip SHA256SUMS
+          fi
+          gh release view "$RELEASE_TAG" --json url,tagName,isDraft,assets \
+            --jq '{url, tagName, isDraft, assets: [.assets[].name]}'
