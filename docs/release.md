@@ -4,7 +4,7 @@
 
 OpenTaskMan uses SDL3 and Cairo. See the [build instructions](../README.md) for Linux, Windows and macOS. Run CTest on each build and use the packaged files for a final launch check. Linux's Wine channel bridge is embedded when the MinGW cross-compiler is installed. The Linux archive contains one ELF executable and uses system libraries.
 
-The build workflow covers Linux with GCC and Clang, Windows with MSYS2 UCRT64, and macOS with Apple Clang. It builds Release and runs CTest on every platform. Windows and macOS require live Networking and Users samples in the application smoke test. An empty session list is valid when the OS reports no sessions. The macOS job archives the app bundle after tests pass. The app links SDL3, Cairo, Pixman, libpng and zlib statically. The native job checks Mach-O imports and launches an isolated copy through Cocoa with only system paths. Homebrew supplies build tools on the runner.
+The build workflow covers Linux with GCC and Clang, Windows with MSYS2 UCRT64, and macOS with Apple Clang. It builds Release and runs CTest on every platform. Windows and macOS require live Networking and Users samples in the application smoke test. An empty session list is valid when the OS reports no sessions. The macOS jobs build and test arm64 and x86_64 slices, then combine them into one OpenTaskMan.app using lipo. Both native runners launch the same universal archive. The app links SDL3, Cairo, Pixman, libpng and zlib statically. Each native runner checks its slice of the universal executable for non-system imports and launches it through Cocoa with only system paths. Homebrew supplies build tools on the runner.
 
 ## Packaging
 

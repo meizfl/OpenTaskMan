@@ -58,16 +58,28 @@ jobs:
         run: ctest --test-dir build --output-on-failure
 
   macos:
-    runs-on: macos-latest
+    name: Build macOS (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: arm64, runner: macos-26 }
+          - { arch: x86_64, runner: macos-15-intel }
+    env:
+      OTM_ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@v4
       - name: Install build tools
         run: brew install meson ninja pkgconf
       - name: Build static SDL3 and Cairo
-        run: scripts/build-macos-static-deps.sh "$RUNNER_TEMP/opentaskman-static-deps"
+        run: |
+          test "$(uname -m)" = "$OTM_ARCH"
+          scripts/build-macos-static-deps.sh "$RUNNER_TEMP/opentaskman-static-deps"
       - name: Configure
         run: >-
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          -DCMAKE_OSX_ARCHITECTURES="$OTM_ARCH"
           -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0
           -DOPENTASKMAN_MACOS_STATIC_PREFIX="$RUNNER_TEMP/opentaskman-static-deps"
       - name: Build
@@ -78,31 +90,60 @@ jobs:
           TASKMGR_EXPECT_SESSIONS: "1"
           TASKMGR_EXPECT_CPU_CORES: "1"
         run: ctest --test-dir build --output-on-failure
-      - name: Verify static linkage
-        run: |
-          binary=build/taskmgr.app/Contents/MacOS/taskmgr
-          otool -L "$binary" | tee linked-libraries.txt
-          awk 'NR > 1 && $1 !~ "^(/usr/lib/|/System/Library/)" { print "Unexpected runtime dependency:", $1; bad=1 }
-            END { exit bad }' linked-libraries.txt
-          nm -gU "$binary" > linked-symbols.txt
-          grep -Eq ' [Tt] _SDL_Init$' linked-symbols.txt
-          grep -Eq ' [Tt] _cairo_create$' linked-symbols.txt
-      - name: Launch standalone app on macOS
-        run: |
-          codesign --force --sign - build/taskmgr.app
-          codesign --verify --strict build/taskmgr.app
-          stage=$(mktemp -d)
-          ditto build/taskmgr.app "$stage/taskmgr.app"
-          env -i HOME="$HOME" PATH=/usr/bin:/bin TMPDIR="$RUNNER_TEMP" \
-            SDL_VIDEODRIVER=cocoa SDL_RENDER_DRIVER=software \
-            TASKMGR_EXPECT_NETWORK=1 TASKMGR_EXPECT_SESSIONS=1 \
-            TASKMGR_SCREENSHOT_PREFIX="$stage/view" \
-            "$stage/taskmgr.app/Contents/MacOS/taskmgr" --smoke-test
-          test -s "$stage/view-3.png"
-          test -s "$stage/view-4.png"
-          ditto -c -k --keepParent "$stage/taskmgr.app" OpenTaskMan-macos.zip
+      - name: Archive the architecture slice
+        run: ditto -c -k --keepParent build/taskmgr.app macos-slice.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: OpenTaskMan-macos
-          path: OpenTaskMan-macos.zip
+          name: macos-slice-${{ matrix.arch }}
+          path: macos-slice.zip
           if-no-files-found: error
+
+  macos-universal:
+    name: Assemble universal macOS app
+    needs: macos
+    runs-on: macos-26
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: macos-slice-*
+          path: slices
+      - name: Combine and sign the universal app
+        run: |
+          ditto -x -k slices/macos-slice-arm64/macos-slice.zip arm
+          ditto -x -k slices/macos-slice-x86_64/macos-slice.zip intel
+          ditto arm/taskmgr.app OpenTaskMan.app
+          lipo -create arm/taskmgr.app/Contents/MacOS/taskmgr intel/taskmgr.app/Contents/MacOS/taskmgr \
+            -output OpenTaskMan.app/Contents/MacOS/taskmgr
+          lipo -verify_arch arm64 x86_64 OpenTaskMan.app/Contents/MacOS/taskmgr
+          lipo -info OpenTaskMan.app/Contents/MacOS/taskmgr
+          codesign --force --sign - OpenTaskMan.app
+          codesign --verify --strict OpenTaskMan.app
+          ditto -c -k --keepParent OpenTaskMan.app OpenTaskMan-macos-universal.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenTaskMan-macos-universal
+          path: OpenTaskMan-macos-universal.zip
+          if-no-files-found: error
+
+  macos-verify:
+    name: Launch universal macOS app (${{ matrix.arch }})
+    needs: macos-universal
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: arm64, runner: macos-26 }
+          - { arch: x86_64, runner: macos-15-intel }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: OpenTaskMan-macos-universal
+      - name: Verify static linkage and run through Cocoa
+        env:
+          OTM_ARCH: ${{ matrix.arch }}
+        run: |
+          stage=$(mktemp -d)
+          ditto -x -k OpenTaskMan-macos-universal.zip "$stage"
+          scripts/verify-macos-app.sh "$stage/OpenTaskMan.app" "$OTM_ARCH"
