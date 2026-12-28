@@ -15,13 +15,13 @@ jobs:
   bsd:
     name: ${{ matrix.os }} ${{ matrix.version }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
         include:
           - { os: openbsd, version: '8.0' }
-          - { os: netbsd, version: '11.0' }
+          - { os: netbsd, version: '11.0', variant: microvm }
           - { os: dragonflybsd, version: '6.4.2' }
           - { os: freebsd, version: '15.2' }
     steps:
@@ -36,6 +36,7 @@ jobs:
         with:
           operating_system: ${{ matrix.os }}
           version: ${{ matrix.version }}
+          variant: ${{ matrix.variant || 'default' }}
           run: |
             set -eu
             case "$(uname -s)" in
