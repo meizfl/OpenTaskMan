@@ -1,16 +1,15 @@
-name: Publish OpenTaskMan v0.2.0
+name: Publish OpenTaskMan release
 
 on:
   push:
-    branches: [release/v0.2.0]
-    paths: [.github/workflows/publish-v0.2.0.yml]
+    tags: ['v0.2.1']
 
 permissions:
   contents: read
 
 env:
   RELEASE_COMMIT: ${{ github.sha }}
-  RELEASE_TAG: v0.2.0
+  RELEASE_TAG: ${{ github.ref_name }}
 
 jobs:
   linux:
@@ -23,7 +22,7 @@ jobs:
         with:
           ref: ${{ env.RELEASE_COMMIT }}
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DOPENTASKMAN_GIT_BRANCH=main
       - name: Build
         run: cmake --build build --parallel 2
       - name: Test
@@ -61,7 +60,7 @@ jobs:
             mingw-w64-ucrt-x86_64-sdl3
             mingw-w64-ucrt-x86_64-cairo
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DOPENTASKMAN_GIT_BRANCH=main
       - name: Build
         run: cmake --build build --parallel 2
       - name: Test native Windows providers and views
@@ -140,7 +139,7 @@ jobs:
           scripts/build-macos-static-deps.sh "$RUNNER_TEMP/opentaskman-static-deps"
       - name: Configure
         run: >-
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DOPENTASKMAN_GIT_BRANCH=main
           -DCMAKE_OSX_ARCHITECTURES="$OTM_ARCH"
           -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0
           -DOPENTASKMAN_MACOS_STATIC_PREFIX="$RUNNER_TEMP/opentaskman-static-deps"
@@ -219,6 +218,13 @@ jobs:
       actions: read
       contents: write
     steps:
+      - name: Confirm the tag points to a commit on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --jq .object.sha)" = "$RELEASE_COMMIT"
+          gh api "repos/$GITHUB_REPOSITORY/compare/$RELEASE_COMMIT...main" --jq .status |
+            grep -Ex 'identical|ahead'
       - uses: actions/download-artifact@v4
         with:
           pattern: release-*
@@ -242,11 +248,11 @@ jobs:
           sha256sum OpenTaskMan-* > SHA256SUMS
           sha256sum -c SHA256SUMS
           cat > ../release-notes.md <<'NOTES'
-          OpenTaskMan v0.2.0 adds the Services tab and extends BSD platform support.
+          OpenTaskMan v0.2.1 improves the Services tab and About dialog.
 
-          - Services reads the native service managers on Windows, macOS, Linux and BSD.
-          - BSD builds now offer Networking and checked process termination and priority changes. FreeBSD, OpenBSD, NetBSD and DragonFly BSD were verified in guest VMs. BSD builds are available from source.
-          - The README is now in English.
+          - Select Services rows by mouse or keyboard. The context menu copies the service name or PID and refreshes the list.
+          - Tab captions fit at the default window width.
+          - About shows the application version and source branch.
 
           ## Downloads
 
@@ -258,7 +264,7 @@ jobs:
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             test "$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq .object.sha)" = "$RELEASE_COMMIT"
           else
-            gh release create "$RELEASE_TAG" --target "$RELEASE_COMMIT" \
+            gh release create "$RELEASE_TAG" --verify-tag \
               --title "OpenTaskMan $RELEASE_TAG" --notes-file ../release-notes.md \
               OpenTaskMan-linux-x86_64 OpenTaskMan-windows-x86_64.exe \
               OpenTaskMan-windows-x86_64.zip OpenTaskMan-macos-universal.zip SHA256SUMS

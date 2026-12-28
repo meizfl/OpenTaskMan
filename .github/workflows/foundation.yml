@@ -1,6 +1,13 @@
 name: Build and test
 
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    branches: ['**']
+    paths-ignore:
+      - .github/workflows/publish.yml
+      - .github/workflows/publish-v0.2.0.yml
+  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
