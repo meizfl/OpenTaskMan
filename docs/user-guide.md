@@ -16,7 +16,7 @@ The Processes tab shows image names, process IDs, CPU usage, accumulated CPU tim
 
 Right-click a process to open its actions. End Process and End Process Tree ask for confirmation. The tree action uses the descendants available in the current snapshot. On Linux, End Process requests termination with SIGTERM. Save your work before ending an application.
 
-Set Priority changes scheduling priority when your account has the required rights. Realtime asks for confirmation because it can make the desktop unresponsive. On Linux, realtime scheduling applies to the main thread.
+Set Priority changes scheduling priority when your account has the required rights. Realtime asks for confirmation because it can make the desktop unresponsive. On Linux, realtime scheduling applies to the main thread. On BSD, available levels map to nice values. Affinity, realtime scheduling, and debugger launch are unavailable on BSD.
 
 Set Affinity lets you choose logical CPUs. Select at least one CPU and click OK. On Linux, the mask applies to the main thread and is subject to the process's cpuset. On Windows, affinity editing is available for systems with a single processor group.
 

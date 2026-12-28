@@ -1005,21 +1005,26 @@ static bool menu_enabled(const App* app, Action action)
         return !app->window_selection.empty() && std::ranges::all_of(app->window_selection,
             [](const auto& entry) { return entry.can_arrange; });
     case Action::affinity:
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(OPENTASKMAN_BSD)
         return false;
 #else
         return app->page == PROCESSES && app->selected.has_identity;
 #endif
     case Action::separator: return false;
     case Action::debug:
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(OPENTASKMAN_BSD)
         return false;
 #else
         return app->page == PROCESSES && app->selected.has_identity && !app->process_access_error;
 #endif
     case Action::debug_channels:
         return menu_enabled(app, Action::debug) && app->debug_channels_available;
-    case Action::realtime: return process_action_available(app, Capability::set_process_priority);
+    case Action::realtime:
+#ifdef OPENTASKMAN_BSD
+        return false;
+#else
+        return process_action_available(app, Capability::set_process_priority);
+#endif
     case Action::show_16bit:
     case Action::col_name: return false;
     case Action::switch_to:
