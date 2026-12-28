@@ -264,26 +264,24 @@ Services read_native()
     return Services::success(std::move(rows));
 }
 
-#elif defined(__OpenBSD__)
+#elif defined(__OpenBSD__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__DragonFly__)
 Services read_native()
 {
-    const char* args[] = {"/usr/sbin/rcctl", "ls", "started", nullptr};
-    const auto output = run(args);
-    if (!output || output->status)
-        return unavailable("Cannot read rcctl service status.");
-    std::vector<Service> rows;
-    std::istringstream names(output->text);
-    for (std::string name; names >> name;)
-        rows.push_back({name, 0, {}, "Running", "rcctl"});
-    return Services::success(std::move(rows));
-}
-#elif defined(__FreeBSD__) || defined(__NetBSD__) || defined(__DragonFly__)
-Services read_native()
-{
+#if defined(__OpenBSD__)
+    // Listing the "started" category requires root. Individual checks can
+    // succeed for an ordinary user when the service exposes its status.
+    const char* args[] = {"/usr/sbin/rcctl", "ls", "all", nullptr};
+    const char* group = "rcctl";
+#elif defined(__NetBSD__)
+    const char* args[] = {"/usr/sbin/service", "-l", nullptr};
+    const char* group = "rc.d";
+#else
     const char* args[] = {"/usr/sbin/service", "-e", nullptr};
+    const char* group = "rc.d";
+#endif
     const auto output = run(args);
     if (!output || output->status)
-        return unavailable("Cannot enumerate enabled rc.d services.");
+        return unavailable("Cannot enumerate BSD services.");
     std::vector<Service> rows;
     std::istringstream paths(output->text);
     const auto deadline = SDL_GetTicks() + 4000;
@@ -295,14 +293,25 @@ Services read_native()
             continue;
         const auto now = SDL_GetTicks();
         if (now >= deadline)
-            return unavailable("Timed out checking rc.d services.");
-        const char* check[] = {"/usr/sbin/service", name.c_str(), "status", nullptr};
-        const auto status = run(check, deadline - now);
+            return unavailable("Timed out checking BSD services.");
+#if defined(__OpenBSD__)
+        const auto script = "/etc/rc.d/" + name;
+        SDL_PathInfo info{};
+        if (!SDL_GetPathInfo(script.c_str(), &info))
+            continue;
+        const char* check[] = {script.c_str(), "check", nullptr};
+#elif defined(__NetBSD__)
+        const char* check[] = {args[0], name.c_str(), "onestatus", nullptr};
+#else
+        const char* check[] = {args[0], name.c_str(), "status", nullptr};
+#endif
+        const auto status = run(check, std::min<Uint64>(500, deadline - now));
         if (status && status->status == 0)
-            rows.push_back({name, 0, {}, "Running", "rc.d"});
+            rows.push_back({name, 0, {}, "Running", group});
     }
     return Services::success(std::move(rows));
 }
+
 #else
 Services read_native()
 {

@@ -36,7 +36,7 @@ If a channel is grey, Wine exposes it as read-only. If the list is empty, the pr
 
 Services lists active services visible to the operating system account running OpenTaskMan. Select the PID header to sort by process ID and select it again to reverse the order. Select Name to restore alphabetical order. A dash in the PID column means that the service manager did not report a process ID. Services such as completed systemd one-shot units can be active without a running process.
 
-Windows reads the Service Control Manager. macOS reads visible launchd jobs. Linux queries systemd, OpenRC, or the SysV service utility. The available descriptions, groups, and process IDs depend on the service manager and account permissions. On OpenBSD the provider uses rcctl. On FreeBSD, NetBSD and DragonFly BSD it queries enabled rc.d services and checks their status. The Services view is read-only.
+Windows reads the Service Control Manager. macOS reads visible launchd jobs. Linux queries systemd, OpenRC, or the SysV service utility. The available descriptions, groups, and process IDs depend on the service manager and account permissions. On OpenBSD the provider lists services with rcctl and runs the read-only rc.d checks available to the current user. On NetBSD it checks installed rc.d services. On FreeBSD and DragonFly BSD it checks enabled rc.d services. The Services view is read-only.
 
 ## Performance
 
