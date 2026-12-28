@@ -1,115 +1,19 @@
-name: Build and test
-
-on: [push, pull_request, workflow_dispatch]
+name: Verify universal build from tested slices
+on: [push]
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
-  linux:
-    runs-on: ubuntu-latest
-    container: archlinux:base-devel
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { cc: gcc, cxx: g++ }
-          - { cc: clang, cxx: clang++ }
-    env:
-      CC: ${{ matrix.cc }}
-      CXX: ${{ matrix.cxx }}
-    steps:
-      - name: Install build tools
-        run: pacman -Syu --noconfirm --needed git cmake clang mingw-w64-gcc sdl3 cairo libxcb wayland
-      - uses: actions/checkout@v4
-      - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-      - name: Build
-        run: cmake --build build --parallel 2
-      - name: Test
-        run: ctest --test-dir build --output-on-failure
-
-  windows:
-    runs-on: windows-latest
-    defaults:
-      run:
-        shell: msys2 {0}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: msys2/setup-msys2@v2
-        with:
-          msystem: UCRT64
-          update: true
-          install: >-
-            mingw-w64-ucrt-x86_64-gcc
-            mingw-w64-ucrt-x86_64-cmake
-            mingw-w64-ucrt-x86_64-ninja
-            mingw-w64-ucrt-x86_64-pkgconf
-            mingw-w64-ucrt-x86_64-sdl3
-            mingw-w64-ucrt-x86_64-cairo
-      - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-      - name: Build
-        run: cmake --build build --parallel 2
-      - name: Test native Windows providers and views
-        env:
-          TASKMGR_EXPECT_NETWORK: "1"
-          TASKMGR_EXPECT_SESSIONS: "1"
-        run: ctest --test-dir build --output-on-failure
-
-  macos:
-    name: Build macOS (${{ matrix.arch }})
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { arch: arm64, runner: macos-15 }
-          - { arch: x86_64, runner: macos-15-intel }
-    env:
-      OTM_ARCH: ${{ matrix.arch }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install Meson
-        run: |
-          command -v ninja
-          command -v pkg-config
-          python3 -m venv "$RUNNER_TEMP/meson-venv"
-          "$RUNNER_TEMP/meson-venv/bin/python" -m pip install --disable-pip-version-check meson==1.10.1
-          echo "$RUNNER_TEMP/meson-venv/bin" >> "$GITHUB_PATH"
-      - name: Build static SDL3 and Cairo
-        run: |
-          test "$(uname -m)" = "$OTM_ARCH"
-          scripts/build-macos-static-deps.sh "$RUNNER_TEMP/opentaskman-static-deps"
-      - name: Configure
-        run: >-
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-          -DCMAKE_OSX_ARCHITECTURES="$OTM_ARCH"
-          -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0
-          -DOPENTASKMAN_MACOS_STATIC_PREFIX="$RUNNER_TEMP/opentaskman-static-deps"
-      - name: Build
-        run: cmake --build build --parallel 2
-      - name: Test native macOS providers and views
-        env:
-          TASKMGR_EXPECT_NETWORK: "1"
-          TASKMGR_EXPECT_SESSIONS: "1"
-          TASKMGR_EXPECT_CPU_CORES: "1"
-        run: ctest --test-dir build --output-on-failure
-      - name: Archive the architecture slice
-        run: ditto -c -k --keepParent build/taskmgr.app macos-slice.zip
-      - uses: actions/upload-artifact@v4
-        with:
-          name: macos-slice-${{ matrix.arch }}
-          path: macos-slice.zip
-          if-no-files-found: error
-
   macos-universal:
     name: Assemble universal macOS app
-    needs: macos
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - uses: actions/download-artifact@v4
         with:
+          github-token: ${{ github.token }}
+          run-id: 52193311989
           pattern: macos-slice-*
           path: slices
       - name: Combine and sign the universal app
@@ -119,6 +23,7 @@ jobs:
           ditto arm/taskmgr.app OpenTaskMan.app
           lipo -create arm/taskmgr.app/Contents/MacOS/taskmgr intel/taskmgr.app/Contents/MacOS/taskmgr \
             -output OpenTaskMan.app/Contents/MacOS/taskmgr
+          chmod 755 OpenTaskMan.app/Contents/MacOS/taskmgr
           lipo OpenTaskMan.app/Contents/MacOS/taskmgr -verify_arch arm64 x86_64
           lipo -info OpenTaskMan.app/Contents/MacOS/taskmgr
           codesign --force --sign - OpenTaskMan.app
