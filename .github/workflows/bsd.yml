@@ -41,7 +41,7 @@ jobs:
               NetBSD)
                 export PATH="/usr/pkg/bin:/usr/pkg/sbin:$PATH"
                 export PKG_CONFIG_PATH=/usr/X11R7/lib/pkgconfig
-                sudo pkgin -y install cmake ninja pkgconf SDL3 cairo
+                sudo pkgin -y install cmake ninja-build pkgconf SDL3 cairo
                 sudo /usr/sbin/service sshd status
                 ;;
               DragonFly)
