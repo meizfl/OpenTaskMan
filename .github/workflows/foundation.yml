@@ -70,8 +70,13 @@ jobs:
       OTM_ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@v4
-      - name: Install build tools
-        run: brew install meson ninja pkgconf
+      - name: Install Meson
+        run: |
+          command -v ninja
+          command -v pkg-config
+          python3 -m venv "$RUNNER_TEMP/meson-venv"
+          "$RUNNER_TEMP/meson-venv/bin/python" -m pip install --disable-pip-version-check meson==1.10.1
+          echo "$RUNNER_TEMP/meson-venv/bin" >> "$GITHUB_PATH"
       - name: Build static SDL3 and Cairo
         run: |
           test "$(uname -m)" = "$OTM_ARCH"
