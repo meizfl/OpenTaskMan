@@ -49,6 +49,7 @@ jobs:
                 export PKG_CONFIG_PATH=/usr/X11R7/lib/pkgconfig
                 sudo pkgin -y install cmake ninja-build pkgconf SDL3 cairo
                 sudo /usr/sbin/service sshd status
+                /bin/sh /etc/rc.d/sshd onestatus
                 ;;
               DragonFly)
                 sudo pkg upgrade -y

@@ -14,6 +14,7 @@
 #if defined(__NetBSD__)
 #include <cerrno>
 #include <fcntl.h>
+#include <filesystem>
 #include <signal.h>
 #include <spawn.h>
 #include <sys/wait.h>
@@ -335,20 +336,38 @@ Services read_native()
     // succeed for an ordinary user when the service exposes its status.
     const char* args[] = {"/usr/sbin/rcctl", "ls", "all", nullptr};
     const char* group = "rcctl";
-#elif defined(__NetBSD__)
-    const char* args[] = {"/bin/sh", "/usr/sbin/service", "-l", nullptr};
-    const char* group = "rc.d";
-#else
+#elif !defined(__NetBSD__)
     const char* args[] = {"/usr/sbin/service", "-e", nullptr};
     const char* group = "rc.d";
 #endif
+    std::vector<std::string> candidates;
+#ifdef __NetBSD__
+    // rc.d is the base-system registry. Inspect scripts directly because the
+    // service wrapper can require access to the boot-time configuration.
+    const char* group = "rc.d";
+    std::error_code error;
+    const std::filesystem::directory_iterator end;
+    for (std::filesystem::directory_iterator item("/etc/rc.d", error);
+         !error && item != end; item.increment(error)) {
+        const auto info = item->status(error);
+        if (!error && std::filesystem::is_regular_file(info) &&
+            (info.permissions() & std::filesystem::perms::others_exec) != std::filesystem::perms::none)
+            candidates.push_back(item->path().string());
+        error.clear();
+    }
+    if (error)
+        return unavailable("Cannot read the NetBSD rc.d registry: " + error.message());
+#else
     const auto output = run(args);
     if (!output || output->status)
         return unavailable("Cannot enumerate BSD services.");
-    std::vector<Service> rows;
     std::istringstream paths(output->text);
+    for (std::string path; std::getline(paths, path);)
+        candidates.push_back(std::move(path));
+#endif
+    std::vector<Service> rows;
     const auto deadline = SDL_GetTicks() + 4000;
-    for (std::string path; std::getline(paths, path);) {
+    for (const auto& path : candidates) {
         const auto slash = path.find_last_of('/');
         const auto name = path.substr(slash == std::string::npos ? 0 : slash + 1);
         if (name.empty() || name.front() == '-' ||
@@ -364,7 +383,8 @@ Services read_native()
             continue;
         const char* check[] = {script.c_str(), "check", nullptr};
 #elif defined(__NetBSD__)
-        const char* check[] = {args[0], args[1], name.c_str(), "onestatus", nullptr};
+        const char* check[] = {"/usr/bin/env", "PATH=/sbin:/bin:/usr/sbin:/usr/bin", "HOME=/",
+                               "/bin/sh", path.c_str(), "onestatus", nullptr};
 #else
         const char* check[] = {args[0], name.c_str(), "status", nullptr};
 #endif
