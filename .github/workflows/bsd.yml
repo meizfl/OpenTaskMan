@@ -48,6 +48,9 @@ jobs:
               NetBSD)
                 export PATH="/usr/pkg/bin:/usr/pkg/sbin:$PATH"
                 export PKG_CONFIG_PATH=/usr/X11R7/lib/pkgconfig
+                printf '%s\n' 'https://archive.netbsd.org/pub/pkgsrc-archive/packages/NetBSD/amd64/11.0/All' |
+                  sudo tee /usr/pkg/etc/pkgin/repositories.conf
+                sudo pkgin -fy update
                 sudo pkgin -y install cmake ninja-build pkgconf SDL3 cairo
                 sudo /usr/sbin/service sshd status
                 ;;
