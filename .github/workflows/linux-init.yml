@@ -1,0 +1,55 @@
+name: Linux service managers
+
+on:
+  push:
+    paths:
+      - .github/workflows/linux-init.yml
+      - portable/native_services.*
+      - tests/service_probe.cpp
+  pull_request:
+    paths:
+      - .github/workflows/linux-init.yml
+      - portable/native_services.*
+      - tests/service_probe.cpp
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sysv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Query a running SysV service
+        run: |
+          docker run --rm -v "$PWD:/src:ro" debian:sid sh -euxc '
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+              g++ pkg-config libsdl3-dev cron sysvinit-utils init-system-helpers
+            service cron start
+            cd /src
+            g++ -std=c++20 -Iinclude -Iportable tests/service_probe.cpp portable/native_services.cpp \
+              $(pkg-config --cflags --libs sdl3) -o /tmp/service-probe
+            /tmp/service-probe cron
+          '
+
+  openrc:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Query a running OpenRC service
+        run: |
+          docker run --rm -v "$PWD:/src:ro" alpine:edge sh -euxc '
+            apk add --no-cache g++ pkgconf sdl3-dev openrc
+            mkdir -p /run/openrc
+            echo default > /run/openrc/softlevel
+            printf "%s\n" "#!/sbin/openrc-run" "command=/bin/sleep" "command_args=600" \
+              "command_background=yes" "pidfile=/run/otm-probe.pid" > /etc/init.d/otm-probe
+            chmod +x /etc/init.d/otm-probe
+            rc-service otm-probe start
+            cd /src
+            g++ -std=c++20 -Iinclude -Iportable tests/service_probe.cpp portable/native_services.cpp \
+              $(pkg-config --cflags --libs sdl3) -o /tmp/service-probe
+            /tmp/service-probe otm-probe
+          '
