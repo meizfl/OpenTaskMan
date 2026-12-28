@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <future>
 #include <span>
 #include <string_view>
@@ -1559,9 +1560,22 @@ static void draw(App *app, cairo_t *cr, int width, int height)
             const int search_width = width - 47;
             panel(cr, 26, 59, search_width, 19, 0xffffff,
                   app->process_search_focus ? 0x0a64ad : 0xadadad);
-            clipped_label(cr, 31, 73, search_width - 10,
-                          app->process_query.empty() && !app->process_search_focus ? "Search by name" :
-                          app->process_query.c_str(), app->process_query.empty() ? 0x666666 : 0x151515);
+            const int text_x = 31, text_space = search_width - 10;
+            if (app->process_search_focus) {
+                cairo_text_extents_t extents{};
+                cairo_text_extents(cr, app->process_query.c_str(), &extents);
+                const double shift = std::max(0.0, extents.x_advance - text_space + 2);
+                cairo_save(cr);
+                cairo_rectangle(cr, text_x, 60, text_space, 17);
+                cairo_clip(cr);
+                label(cr, text_x - shift, 73, app->process_query.c_str(), 0x151515);
+                box(cr, std::floor(text_x + extents.x_advance - shift), 63, 1, 12, 0x151515);
+                cairo_restore(cr);
+            } else {
+                clipped_label(cr, text_x, 73, text_space,
+                              app->process_query.empty() ? "Search by name" : app->process_query.c_str(),
+                              app->process_query.empty() ? 0x666666 : 0x151515);
+            }
             const auto columns = process_columns(app, width);
             box(cr, 22, 82, width - 39, 19, 0xeaeaea);
             box(cr, 22, 100, width - 39, 1, 0xd0d0d0);
@@ -2845,22 +2859,66 @@ static bool check_sessions_menu(App* app, SDL_Window* window, opentaskman::gui::
     return copied && app->context_menu == ContextMenu::none;
 }
 
-static bool check_process_search(App* app, SDL_Window* window)
+static bool edit_process_search(App* app, const SDL_Event& event)
+{
+    if (app->page != PROCESSES || !app->process_search_focus)
+        return false;
+    if (event.type == SDL_EVENT_TEXT_INPUT) {
+        if (app->process_query.size() + strlen(event.text.text) > 256)
+            return false;
+        app->process_query += event.text.text;
+    } else if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_BACKSPACE) {
+        if (app->process_query.empty())
+            return false;
+        const char* begin = app->process_query.data();
+        const char* end = begin + app->process_query.size();
+        SDL_StepBackUTF8(begin, &end);
+        app->process_query.resize(static_cast<std::size_t>(end - begin));
+    } else {
+        return false;
+    }
+    app->first = 0;
+    app->selected = {};
+    refresh_process_access(app);
+    return true;
+}
+
+static bool check_process_search(App* app, SDL_Window* window, opentaskman::gui::CairoFrame& frame)
 {
     if (!app->snapshot.count)
         return false;
     select_page(app, PROCESSES);
     app->all_users = true;
-    const auto sample_name = std::string(app->snapshot.items[0].name);
-    app->process_query = sample_name;
-    const auto rows = matching_processes(app);
     int width, height;
-    if (rows.empty() || !SDL_GetWindowSize(window, &width, &height))
+    if (!SDL_GetWindowSize(window, &width, &height))
         return false;
-    app->first = 0;
-    if (!select_process_row(app, width, height, 30, PROCESS_HEADER + 2) ||
+    click(app, window, width, height, width - 25, 68, false);
+    if (!app->process_search_focus)
+        return false;
+    const auto sample_name = std::string(app->snapshot.items[0].name).substr(0, 3);
+    std::string query;
+    for (unsigned char ch : sample_name) {
+        if (ch >= 128)
+            break;
+        query += static_cast<char>(SDL_toupper(ch));
+    }
+    SDL_Event event{};
+    event.type = SDL_EVENT_TEXT_INPUT;
+    const std::string typed = query + "!";
+    event.text.text = typed.c_str();
+    if (!edit_process_search(app, event) || app->process_query != typed)
+        return false;
+    event = {};
+    event.type = SDL_EVENT_KEY_DOWN;
+    event.key.key = SDLK_BACKSPACE;
+    if (!edit_process_search(app, event) || app->process_query != query || !render(app, frame, window))
+        return false;
+    const auto rows = matching_processes(app);
+    if (rows.empty() || !select_process_row(app, width, height, 30, PROCESS_HEADER + 2) ||
         app->selected.pid != rows.front()->pid)
         return false;
+    SDL_StopTextInput(window);
+    app->process_search_focus = false;
     app->process_query = "OpenTaskMan test filter that cannot match a process";
     const bool empty = matching_processes(app).empty() &&
                        !select_process_row(app, width, height, 30, PROCESS_HEADER + 2);
@@ -3104,7 +3162,7 @@ static int run(SDL_Window* window, SDL_Renderer* renderer, bool smoke)
     }
     if (smoke && ok)
         ok = check_classic_menus(&app, window, frame) && check_sessions_menu(&app, window, frame) &&
-             check_process_search(&app, window) && check_services_menu(&app, window, frame);
+             check_process_search(&app, window, frame) && check_services_menu(&app, window, frame);
 #ifdef __linux__
     if (smoke && ok)
         if (const char* wine_pid = SDL_getenv("TASKMGR_WINE_LINUX_PID"))
@@ -3196,28 +3254,13 @@ static int run(SDL_Window* window, SDL_Renderer* renderer, bool smoke)
                 }
                 break;
             case SDL_EVENT_TEXT_INPUT:
-                if (!dialog_open && app.page == PROCESSES && app.process_search_focus &&
-                    app.process_query.size() + strlen(event.text.text) <= 256) {
-                    app.process_query += event.text.text;
-                    app.first = 0;
-                    app.selected = {};
-                    refresh_process_access(&app);
-                    redraw = true;
-                }
+                if (!dialog_open)
+                    redraw |= edit_process_search(&app, event);
                 break;
             case SDL_EVENT_KEY_DOWN:
                 if (dialog_open)
                     break;
-                if (app.process_search_focus && event.key.key == SDLK_BACKSPACE) {
-                    if (!app.process_query.empty()) {
-                        const char* begin = app.process_query.data();
-                        const char* end = begin + app.process_query.size();
-                        SDL_StepBackUTF8(begin, &end);
-                        app.process_query.resize(static_cast<std::size_t>(end - begin));
-                        app.first = 0;
-                        app.selected = {};
-                        refresh_process_access(&app);
-                    }
+                if (edit_process_search(&app, event)) {
                     redraw = true;
                 } else if (app.process_search_focus &&
                            (event.key.key == SDLK_ESCAPE || event.key.key == SDLK_RETURN)) {
