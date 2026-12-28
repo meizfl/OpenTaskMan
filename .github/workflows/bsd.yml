@@ -26,6 +26,12 @@ jobs:
           - { os: freebsd, version: '15.2' }
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch and verify Catch2 on the runner
+        run: |
+          curl -fsSL --retry 3 https://codeload.github.com/catchorg/Catch2/tar.gz/refs/tags/v3.8.1 -o "$RUNNER_TEMP/catch2.tar.gz"
+          echo "18b3f70ac80fccc340d8c6ff0f339b2ae64944782f8d2fca2bd705cf47cadb79  $RUNNER_TEMP/catch2.tar.gz" | sha256sum -c
+          mkdir .ci-catch2
+          tar -xf "$RUNNER_TEMP/catch2.tar.gz" --strip-components=1 -C .ci-catch2
       - uses: cross-platform-actions/action@v1.9.0
         with:
           operating_system: ${{ matrix.os }}
@@ -56,7 +62,8 @@ jobs:
                 sudo service sshd status
                 ;;
             esac
-            cmake -S . -B build-bsd -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+            cmake -S . -B build-bsd -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
+              -DFETCHCONTENT_SOURCE_DIR_CATCH2="$PWD/.ci-catch2"
             cmake --build build-bsd --parallel 2
             TASKMGR_EXPECT_SERVICES=1 TASKMGR_EXPECT_SERVICE_NAME=sshd TASKMGR_EXPECT_NETWORK=1 \
               ctest --test-dir build-bsd --output-on-failure
