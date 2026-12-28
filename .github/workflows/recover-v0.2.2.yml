@@ -1,4 +1,4 @@
-name: Recover v0.2.2 on an alternate macOS runner
+name: Recover v0.2.2 from same-commit artifacts
 
 on:
   push:
@@ -14,120 +14,26 @@ env:
   RELEASE_TAG: v0.2.2
 
 jobs:
-  macos:
-    name: Build macOS (${{ matrix.arch }})
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { arch: arm64, runner: macos-26 }
-    env:
-      OTM_ARCH: ${{ matrix.arch }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.RELEASE_COMMIT }}
-      - name: Install Meson
-        run: |
-          command -v ninja
-          command -v pkg-config
-          python3 -m venv "$RUNNER_TEMP/meson-venv"
-          "$RUNNER_TEMP/meson-venv/bin/python" -m pip install --disable-pip-version-check meson==1.10.1
-          echo "$RUNNER_TEMP/meson-venv/bin" >> "$GITHUB_PATH"
-      - name: Build static SDL3 and Cairo
-        run: |
-          test "$(uname -m)" = "$OTM_ARCH"
-          scripts/build-macos-static-deps.sh "$RUNNER_TEMP/opentaskman-static-deps"
-      - name: Configure
-        run: >-
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DOPENTASKMAN_GIT_BRANCH=main
-          -DCMAKE_OSX_ARCHITECTURES="$OTM_ARCH"
-          -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0
-          -DOPENTASKMAN_MACOS_STATIC_PREFIX="$RUNNER_TEMP/opentaskman-static-deps"
-      - name: Build
-        run: cmake --build build --parallel 2
-      - name: Test native macOS providers and views
-        env:
-          TASKMGR_EXPECT_NETWORK: "1"
-          TASKMGR_EXPECT_SESSIONS: "1"
-          TASKMGR_EXPECT_SERVICES: "1"
-          TASKMGR_EXPECT_CPU_CORES: "1"
-        run: ctest --test-dir build --output-on-failure
-      - name: Archive the architecture slice
-        run: ditto -c -k --keepParent build/taskmgr.app macos-slice.zip
-      - uses: actions/upload-artifact@v4
-        with:
-          name: macos-slice-${{ matrix.arch }}
-          path: macos-slice.zip
-          if-no-files-found: error
-
-  macos-universal:
-    name: Assemble universal macOS app
-    needs: macos
-    runs-on: macos-15-intel
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: macos-slice-*
-          path: slices
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 52311312607
-          name: macos-slice-x86_64
-          path: slices/macos-slice-x86_64
-      - name: Combine and sign the universal app
-        run: |
-          ditto -x -k slices/macos-slice-arm64/macos-slice.zip arm
-          ditto -x -k slices/macos-slice-x86_64/macos-slice.zip intel
-          ditto arm/taskmgr.app OpenTaskMan.app
-          lipo -create arm/taskmgr.app/Contents/MacOS/taskmgr intel/taskmgr.app/Contents/MacOS/taskmgr \
-            -output OpenTaskMan.app/Contents/MacOS/taskmgr
-          chmod 755 OpenTaskMan.app/Contents/MacOS/taskmgr
-          lipo OpenTaskMan.app/Contents/MacOS/taskmgr -verify_arch arm64 x86_64
-          lipo -info OpenTaskMan.app/Contents/MacOS/taskmgr
-          codesign --force --sign - OpenTaskMan.app
-          codesign --verify --strict OpenTaskMan.app
-          ditto -c -k --keepParent OpenTaskMan.app OpenTaskMan-macos-universal.zip
-      - uses: actions/upload-artifact@v4
-        with:
-          name: OpenTaskMan-macos-universal
-          path: OpenTaskMan-macos-universal.zip
-          if-no-files-found: error
-
-  macos-verify:
-    name: Launch universal macOS app (${{ matrix.arch }})
-    needs: macos-universal
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { arch: arm64, runner: macos-26 }
-          - { arch: x86_64, runner: macos-15-intel }
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.RELEASE_COMMIT }}
-      - uses: actions/download-artifact@v4
-        with:
-          name: OpenTaskMan-macos-universal
-      - name: Verify static linkage and run through Cocoa
-        env:
-          OTM_ARCH: ${{ matrix.arch }}
-        run: |
-          stage=$(mktemp -d)
-          ditto -x -k OpenTaskMan-macos-universal.zip "$stage"
-          scripts/verify-macos-app.sh "$stage/OpenTaskMan.app" "$OTM_ARCH"
-
   publish:
-    needs: macos-verify
     runs-on: ubuntu-latest
     permissions:
       actions: read
       contents: write
+    timeout-minutes: 40
     steps:
+      - name: Wait for the verified universal app from the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          for run in 52311304127 52311312607; do
+            test "$(gh api "repos/$GH_REPO/actions/runs/$run" --jq .head_sha)" = "$RELEASE_COMMIT"
+          done
+          gh run watch 52311304127 --exit-status --interval 20
+          gh api "repos/$GH_REPO/actions/runs/52311304127/jobs" | jq -e '
+            [.jobs[] | select(.conclusion == "success") | .name] |
+            index("Launch universal macOS app (arm64)") != null and
+            index("Launch universal macOS app (x86_64)") != null'
       - name: Confirm the tag points to a commit on main
         env:
           GH_TOKEN: ${{ github.token }}
@@ -144,6 +50,8 @@ jobs:
           path: release
       - uses: actions/download-artifact@v4
         with:
+          github-token: ${{ github.token }}
+          run-id: 52311304127
           name: OpenTaskMan-macos-universal
           path: release
       - name: Verify the assets and publish
