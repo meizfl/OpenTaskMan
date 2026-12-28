@@ -45,6 +45,7 @@ jobs:
                 sudo /usr/sbin/service sshd status
                 ;;
               DragonFly)
+                sudo pkg upgrade -y
                 sudo pkg install -y cmake ninja pkgconf sdl3 cairo libxcb gcc13
                 export CC=gcc13 CXX=g++13
                 sudo service sshd status
