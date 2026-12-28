@@ -32,6 +32,12 @@ The Linux build uses Wine from PATH and launches its embedded channel helper fro
 
 If a channel is grey, Wine exposes it as read-only. If the list is empty, the process has no named channels configured. Restart that application with the channel you want in WINEDEBUG. The editor is unavailable for native applications.
 
+## Services
+
+Services lists active services visible to the operating system account running OpenTaskMan. Select the PID header to sort by process ID and select it again to reverse the order. Select Name to restore alphabetical order. A dash in the PID column means that the service manager did not report a process ID. Services such as completed systemd one-shot units can be active without a running process.
+
+Windows reads the Service Control Manager. macOS reads visible launchd jobs. Linux queries systemd, OpenRC, or the SysV service utility. The available descriptions, groups, and process IDs depend on the service manager and account permissions. On OpenBSD the provider uses rcctl. On FreeBSD, NetBSD and DragonFly BSD it queries enabled rc.d services and checks their status. The Services view is read-only.
+
 ## Performance
 
 The Performance tab shows CPU usage and memory usage over time. Green segments show the current reading and grey segments show the remaining scale. A dash means the reading is unavailable.

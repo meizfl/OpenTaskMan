@@ -26,8 +26,8 @@
 #include <string.h>
 
 enum { ROW = 14, APP_ROW = 18, HEADER = 76, FOOTER = 70 };
-enum { APPLICATIONS, PROCESSES, PERFORMANCE, NETWORKING, SESSIONS, PAGE_COUNT };
-static constexpr int tab_x[] = {6, 80, 138, 213, 294, 359};
+enum { APPLICATIONS, PROCESSES, SERVICES, PERFORMANCE, NETWORKING, SESSIONS, PAGE_COUNT };
+static constexpr int tab_x[] = {6, 79, 136, 188, 254, 328, 367};
 static constexpr int NETWORK_FOOTER = 112;
 enum { BY_NAME, BY_PID, BY_CPU, BY_TIME, BY_MEMORY, COLUMN_COUNT };
 enum class Flyout { none, speed, cpu, columns, priority, theme };
@@ -53,6 +53,9 @@ struct App {
     bool applications_loaded;
     int first_application;
     int first_network;
+    int first_service;
+    int service_sort;
+    std::optional<opentaskman::platform::Services> services;
     int first_session;
     std::string selected_session_id;
     std::optional<opentaskman::core::Result<opentaskman::platform::SessionSample>> sessions;
@@ -183,10 +186,13 @@ static int application_order(const void *left, const void *right)
     return (a->id > b->id) - (a->id < b->id);
 }
 
+static void sort_services(App* app);
+
 static void request_refresh(App* app)
 {
     app->worker->request({app->page == APPLICATIONS, app->page == NETWORKING,
-                          opentaskman::gui::refresh_interval(app->refresh.rate()), app->page == SESSIONS});
+                          opentaskman::gui::refresh_interval(app->refresh.rate()), app->page == SESSIONS,
+                          app->page == SERVICES});
 }
 
 static bool window_selected(const App* app, const Application& entry)
@@ -253,6 +259,10 @@ static bool apply_snapshot(App* app, opentaskman::gui::CollectedSnapshot& report
         apply_applications(app, std::exchange(*report.applications, ApplicationList{}));
     if (report.network)
         app->networking.update(std::move(*report.network));
+    if (report.services) {
+        app->services = std::move(report.services);
+        sort_services(app);
+    }
     if (report.sessions) {
         app->sessions = std::move(report.sessions);
         if (!selected_session(app))
@@ -1242,10 +1252,72 @@ static void draw_sessions(App* app, cairo_t* cr, int width, int height)
     }
 }
 
+static void sort_services(App* app)
+{
+    auto* rows = app->services ? app->services->value() : nullptr;
+    if (!rows)
+        return;
+    std::ranges::sort(*rows, [order = app->service_sort](const auto& a, const auto& b) {
+        if (order && a.pid != b.pid) {
+            if (!a.pid || !b.pid)
+                return a.pid != 0;
+            return order > 0 ? a.pid < b.pid : a.pid > b.pid;
+        }
+        return a.name < b.name;
+    });
+}
+
+static void scroll_services(App* app, int height, int delta)
+{
+    const auto* rows = app->services ? app->services->value() : nullptr;
+    const int count = rows ? static_cast<int>(rows->size()) : 0;
+    app->first_service = std::clamp(app->first_service + delta, 0,
+                                  std::max(0, count - visible_session_rows(height)));
+}
+
+static std::array<int, 6> service_columns(int width)
+{
+    const int available = width - 49;
+    return {27, 27 + available * 27 / 100, 27 + available * 41 / 100,
+            27 + available * 69 / 100, 27 + available * 86 / 100, width - 22};
+}
+
+static void draw_services(App* app, cairo_t* cr, int width, int height)
+{
+    const auto x = service_columns(width);
+    const int bottom = height - 46;
+    panel(cr, 21, 56, width - 37, bottom - 56, 0xffffff, 0xadadad);
+    box(cr, 22, 57, width - 39, 19, 0xeaeaea);
+    const char* pid_header = app->service_sort > 0 ? "PID ↑" : app->service_sort < 0 ? "PID ↓" : "PID";
+    const std::array headings{"Name", pid_header, "Description", "Status", "Group"};
+    for (std::size_t col = 0; col < headings.size(); ++col)
+        clipped_label(cr, x[col], 70, x[col + 1] - x[col] - 3, headings[col], 0x151515);
+    scroll_services(app, height, 0);
+    const auto* rows = app->services ? app->services->value() : nullptr;
+    if (!rows || rows->empty()) {
+        const auto* error = app->services ? app->services->error() : nullptr;
+        const char* message = error ? error->detail.c_str() :
+                              rows ? "No active services reported." : "Collecting services…";
+        clipped_label(cr, 27, HEADER + 14, width - 50, message, 0x666666);
+        return;
+    }
+    const int last = std::min(static_cast<int>(rows->size()),
+                              app->first_service + visible_session_rows(height));
+    for (int i = app->first_service; i < last; ++i) {
+        const auto& row = (*rows)[i];
+        const auto pid = row.pid ? std::to_string(row.pid) : "—";
+        const std::array cells{row.name.c_str(), pid.c_str(), row.description.c_str(),
+                               row.state.c_str(), row.group.c_str()};
+        const int baseline = HEADER + (i - app->first_service) * APP_ROW + 13;
+        for (std::size_t col = 0; col < cells.size(); ++col)
+            clipped_label(cr, x[col], baseline, x[col + 1] - x[col] - 3, cells[col], 0x151515);
+    }
+}
+
 static void draw(App *app, cairo_t *cr, int width, int height)
 {
     static const char *const menus[] = {"File", "Options", "View", "Help", "Windows"};
-    static const char *const tabs[] = {"Applications", "Processes", "Performance", "Networking", "Users"};
+    static const char *const tabs[] = {"Applications", "Processes", "Services", "Performance", "Networking", "Users"};
     box(cr, 0, 0, width, height, 0xdcdcdc);
     cairo_select_font_face(cr, "Tahoma", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
     cairo_set_font_size(cr, 11);
@@ -1280,6 +1352,8 @@ static void draw(App *app, cairo_t *cr, int width, int height)
         draw_networking(app, cr, width, height);
     } else if (app->page == SESSIONS) {
         draw_sessions(app, cr, width, height);
+    } else if (app->page == SERVICES) {
+        draw_services(app, cr, width, height);
     } else {
         int bottom = height - FOOTER;
         panel(cr, 21, 56, width - 37, bottom - 56, 0xffffff, 0xadadad);
@@ -2282,6 +2356,15 @@ static void click(App* app, SDL_Window* window, int width, int height, int x, in
             }
         }
     }
+    if (app->page == SERVICES) {
+        const auto columns = service_columns(width);
+        if (y >= 57 && y < HEADER && x >= columns[0] && x < columns[2]) {
+            app->service_sort = x < columns[1] ? 0 : app->service_sort > 0 ? -1 : 1;
+            app->first_service = 0;
+            sort_services(app);
+        }
+        return;
+    }
     if (app->page == SESSIONS) {
         select_session_row(app, width, height, x, y);
         return;
@@ -2555,7 +2638,8 @@ static int run(SDL_Window* window, SDL_Renderer* renderer, bool smoke)
         for (int i = 0; i < 2; ++i) {
             if (i)
                 SDL_Delay(100);
-            worker.request({.applications = true, .networking = true, .sessions = true});
+            worker.request({.applications = true, .networking = true, .sessions = true,
+                            .services = SDL_getenv("TASKMGR_EXPECT_SERVICES") != nullptr});
             auto report = worker.wait_next(5s);
             sampled = report && apply_snapshot(&app, *report) && sampled;
         }
@@ -2577,6 +2661,29 @@ static int run(SDL_Window* window, SDL_Renderer* renderer, bool smoke)
             const auto* error = app.sessions ? app.sessions->error() : nullptr;
             SDL_Log("Users check failed: %s", error ? error->detail.c_str() : "No session sample was collected.");
             sampled = false;
+        }
+        if (SDL_getenv("TASKMGR_EXPECT_SERVICES") && (!app.services || !app.services->value())) {
+            const auto* error = app.services ? app.services->error() : nullptr;
+            SDL_Log("Services check failed: %s", error ? error->detail.c_str() : "No service sample was collected.");
+            sampled = false;
+        }
+        if (const char* name = SDL_getenv("TASKMGR_EXPECT_SERVICE_NAME")) {
+            const auto* rows = app.services ? app.services->value() : nullptr;
+            if (!rows || std::ranges::find(*rows, name, &opentaskman::platform::Service::name) == rows->end()) {
+                SDL_Log("Expected active service not listed: %s", name);
+                sampled = false;
+            }
+        }
+        if (!app.services) {
+            app.services = opentaskman::platform::Services::success({
+                {"background", 0, "A service without a PID", "Active", "system"},
+                {"second", 20, "Second service", "Running", "system"},
+                {"first", 10, "First service", "Running", "system"},
+            });
+            app.service_sort = 1;
+            sort_services(&app);
+            const auto& rows = *app.services->value();
+            sampled = sampled && rows[0].pid == 10 && rows[1].pid == 20 && rows[2].pid == 0;
         }
         const bool expect_performance = SDL_getenv("TASKMGR_EXPECT_PERFORMANCE") != nullptr;
         if (expect_performance || SDL_getenv("TASKMGR_EXPECT_CPU_CORES")) {
@@ -2605,7 +2712,8 @@ static int run(SDL_Window* window, SDL_Renderer* renderer, bool smoke)
             }
             if (ok && prefix) {
                 char path[4096];
-                int length = snprintf(path, sizeof(path), "%s-%d.png", prefix, page);
+                const int screenshot = page == SERVICES ? PAGE_COUNT - 1 : page > SERVICES ? page - 1 : page;
+                int length = snprintf(path, sizeof(path), "%s-%d.png", prefix, screenshot);
                 ok = length >= 0 && static_cast<size_t>(length) < sizeof(path) && frame.write_png(path);
             }
         }
@@ -2731,6 +2839,8 @@ static int run(SDL_Window* window, SDL_Renderer* renderer, bool smoke)
                         (event.wheel.y < 0 ? 1 : event.wheel.y > 0 ? -1 : 0), 0,
                         cpu_history_layout(&app, width, height).last_scroll_row());
                     redraw = true;
+                } else if (app.page == SERVICES) {
+                    scroll_services(&app, height, event.wheel.y > 0 ? -3 : event.wheel.y < 0 ? 3 : 0);
                 } else if (app.page == SESSIONS) {
                     scroll_sessions(&app, height, event.wheel.y > 0 ? -3 : event.wheel.y < 0 ? 3 : 0);
                     redraw = true;
@@ -2782,6 +2892,8 @@ static int run(SDL_Window* window, SDL_Renderer* renderer, bool smoke)
                         const auto layout = cpu_history_layout(&app, width, height);
                         app.history_cpu_row = SDL_clamp(app.history_cpu_row +
                             direction * layout.rows, 0, layout.last_scroll_row());
+                    } else if (app.page == SERVICES) {
+                        scroll_services(&app, height, direction * visible_session_rows(height));
                     } else if (app.page == SESSIONS) {
                         scroll_sessions(&app, height, direction * visible_session_rows(height));
                     } else if (app.page == NETWORKING) {

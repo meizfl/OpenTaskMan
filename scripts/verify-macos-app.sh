@@ -25,7 +25,7 @@ grep -Eq ' [Tt] _SDL_Init$' "$stage/symbols"
 grep -Eq ' [Tt] _cairo_create$' "$stage/symbols"
 env -i HOME="$HOME" PATH=/usr/bin:/bin TMPDIR="$stage" \
     SDL_VIDEODRIVER=cocoa SDL_RENDER_DRIVER=software \
-    TASKMGR_EXPECT_NETWORK=1 TASKMGR_EXPECT_SESSIONS=1 \
+    TASKMGR_EXPECT_NETWORK=1 TASKMGR_EXPECT_SESSIONS=1 TASKMGR_EXPECT_SERVICES=1 \
     TASKMGR_SCREENSHOT_PREFIX="$stage/view" \
     /usr/bin/arch "-$architecture" "$binary" --smoke-test
 test -s "$stage/view-3.png"

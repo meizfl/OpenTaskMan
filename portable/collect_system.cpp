@@ -68,6 +68,8 @@ SnapshotWorker::Collect make_system_collector()
 
         if (views.applications)
             applications_read(&output.applications.emplace());
+        if (views.services)
+            output.services = platform::list_services();
         if (views.sessions)
             output.sessions = platform::SessionProvider{}.list_sessions();
         if (views.networking) {

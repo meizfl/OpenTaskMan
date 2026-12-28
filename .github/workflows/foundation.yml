@@ -55,6 +55,7 @@ jobs:
         env:
           TASKMGR_EXPECT_NETWORK: "1"
           TASKMGR_EXPECT_SESSIONS: "1"
+          TASKMGR_EXPECT_SERVICES: "1"
         run: ctest --test-dir build --output-on-failure
 
   macos:
@@ -93,6 +94,7 @@ jobs:
         env:
           TASKMGR_EXPECT_NETWORK: "1"
           TASKMGR_EXPECT_SESSIONS: "1"
+          TASKMGR_EXPECT_SERVICES: "1"
           TASKMGR_EXPECT_CPU_CORES: "1"
         run: ctest --test-dir build --output-on-failure
       - name: Archive the architecture slice
@@ -152,3 +154,22 @@ jobs:
           stage=$(mktemp -d)
           ditto -x -k OpenTaskMan-macos-universal.zip "$stage"
           scripts/verify-macos-app.sh "$stage/OpenTaskMan.app" "$OTM_ARCH"
+
+
+  freebsd:
+    name: FreeBSD native-kernel Services
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cross-platform-actions/action@v1.9.0
+        with:
+          operating_system: freebsd
+          version: '15.2'
+          run: |
+            sudo pkg install -y cmake ninja pkgconf sdl3 cairo libxcb
+            sudo sysrc sshd_enable=YES
+            sudo service sshd status
+            cmake -S . -B build-bsd -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+            cmake --build build-bsd --parallel 2
+            TASKMGR_EXPECT_SERVICES=1 TASKMGR_EXPECT_SERVICE_NAME=sshd \
+              ctest --test-dir build-bsd --output-on-failure

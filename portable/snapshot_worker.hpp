@@ -5,6 +5,7 @@
 #include "performance_history.hpp"
 #include "host_info.hpp"
 #include "native_sessions.hpp"
+#include "native_services.hpp"
 #include "opentaskman/core/providers.hpp"
 
 #include <chrono>
@@ -24,6 +25,7 @@ struct Views {
     bool networking{};
     std::chrono::milliseconds interval{1000};
     bool sessions{};
+    bool services{};
 };
 
 /** Single-owner snapshot. Ownership of arrays can be transferred by exchanging them
@@ -44,6 +46,7 @@ struct CollectedSnapshot {
     std::optional<ApplicationList> applications{};
     std::optional<core::Result<NetworkSample>> network{};
     std::optional<core::Result<platform::SessionSample>> sessions{};
+    std::optional<platform::Services> services;
 };
 
 /** Runs one collection at a time. Keeps only the newest pending request and
