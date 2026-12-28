@@ -49,7 +49,6 @@ jobs:
                 export PKG_CONFIG_PATH=/usr/X11R7/lib/pkgconfig
                 sudo pkgin -y install cmake ninja-build pkgconf SDL3 cairo
                 sudo /usr/sbin/service sshd status
-                /bin/sh /etc/rc.d/sshd onestatus
                 ;;
               DragonFly)
                 sudo pkg upgrade -y
@@ -66,5 +65,14 @@ jobs:
             cmake -S . -B build-bsd -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
               -DFETCHCONTENT_SOURCE_DIR_CATCH2="$PWD/.ci-catch2"
             cmake --build build-bsd --parallel 2
-            TASKMGR_EXPECT_SERVICES=1 TASKMGR_EXPECT_SERVICE_NAME=sshd TASKMGR_EXPECT_NETWORK=1 \
+            if [ "$(uname -s)" = NetBSD ] && [ ! -r /etc/rc.conf ]; then
+              # This VM restricts rc.conf. Keep the suite unprivileged and
+              # check the live service in a separate test with access.
               ctest --test-dir build-bsd --output-on-failure
+              sudo env SDL_VIDEODRIVER=dummy SDL_RENDER_DRIVER=software \
+                TASKMGR_EXPECT_SERVICES=1 TASKMGR_EXPECT_SERVICE_NAME=sshd TASKMGR_EXPECT_NETWORK=1 \
+                "$PWD/build-bsd/taskmgr" --smoke-test
+            else
+              TASKMGR_EXPECT_SERVICES=1 TASKMGR_EXPECT_SERVICE_NAME=sshd TASKMGR_EXPECT_NETWORK=1 \
+                ctest --test-dir build-bsd --output-on-failure
+            fi

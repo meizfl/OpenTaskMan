@@ -13,13 +13,7 @@
 #include <sstream>
 #if defined(__NetBSD__)
 #include <cerrno>
-#include <fcntl.h>
-#include <filesystem>
-#include <signal.h>
-#include <spawn.h>
-#include <sys/wait.h>
 #include <unistd.h>
-extern char** environ;
 #endif
 #endif
 
@@ -106,59 +100,6 @@ struct CommandOutput {
 
 std::optional<CommandOutput> run(const char* const* args, Uint64 timeout = 2500)
 {
-#if defined(__NetBSD__)
-    // Use NetBSD's POSIX launcher directly so service inspection is also
-    // available with SDL packages that omit the process backend.
-    int pipe_fds[2];
-    if (pipe2(pipe_fds, O_CLOEXEC) != 0)
-        return std::nullopt;
-    const auto input = pipe_fds[0];
-    const auto output = pipe_fds[1];
-    posix_spawn_file_actions_t actions;
-    const int flags = fcntl(input, F_GETFL);
-    if (flags == -1 || fcntl(input, F_SETFL, flags | O_NONBLOCK) == -1 ||
-        posix_spawn_file_actions_init(&actions) != 0) {
-        close(input);
-        close(output);
-        return std::nullopt;
-    }
-    pid_t pid{};
-    const int error = posix_spawn_file_actions_adddup2(&actions, output, STDOUT_FILENO) ||
-        posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0) ||
-        posix_spawn(&pid, args[0], &actions, nullptr, const_cast<char* const*>(args), environ);
-    posix_spawn_file_actions_destroy(&actions);
-    close(output);
-    if (error) {
-        close(input);
-        return std::nullopt;
-    }
-
-    CommandOutput result;
-    const auto deadline = SDL_GetTicks() + timeout;
-    char buffer[4096];
-    while (SDL_GetTicks() < deadline && result.text.size() < 4 * 1024 * 1024) {
-        const auto count = read(input, buffer, sizeof(buffer));
-        if (count > 0) {
-            result.text.append(buffer, static_cast<std::size_t>(count));
-            continue;
-        }
-        if (count == 0) {
-            int status{};
-            if (waitpid(pid, &status, WNOHANG) == pid) {
-                close(input);
-                result.status = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-                return result;
-            }
-        } else if (errno != EAGAIN && errno != EINTR) {
-            break;
-        }
-        SDL_Delay(5);
-    }
-    close(input);
-    kill(pid, SIGKILL);
-    while (waitpid(pid, nullptr, 0) == -1 && errno == EINTR) {}
-    return std::nullopt;
-#else
     const auto props = SDL_CreateProperties();
     if (!props)
         return std::nullopt;
@@ -188,7 +129,6 @@ std::optional<CommandOutput> run(const char* const* args, Uint64 timeout = 2500)
     SDL_KillProcess(process.get(), true);
     SDL_WaitProcess(process.get(), true, nullptr);
     return std::nullopt;
-#endif
 }
 
 std::uint32_t pid_of(const std::string& value)
@@ -336,35 +276,22 @@ Services read_native()
     // succeed for an ordinary user when the service exposes its status.
     const char* args[] = {"/usr/sbin/rcctl", "ls", "all", nullptr};
     const char* group = "rcctl";
-#elif !defined(__NetBSD__)
+#elif defined(__NetBSD__)
+    if (access("/etc/rc.conf", R_OK) != 0 && errno == EACCES)
+        return Services::failure({core::ErrorCode::permission_denied, "Cannot read NetBSD service configuration (/etc/rc.conf)."});
+    const char* args[] = {"/usr/sbin/service", "-l", nullptr};
+    const char* group = "rc.d";
+#else
     const char* args[] = {"/usr/sbin/service", "-e", nullptr};
     const char* group = "rc.d";
 #endif
-    std::vector<std::string> candidates;
-#ifdef __NetBSD__
-    // rc.d is the base-system registry. Inspect scripts directly because the
-    // service wrapper can require access to the boot-time configuration.
-    const char* group = "rc.d";
-    std::error_code error;
-    const std::filesystem::directory_iterator end;
-    for (std::filesystem::directory_iterator item("/etc/rc.d", error);
-         !error && item != end; item.increment(error)) {
-        const auto info = item->status(error);
-        if (!error && std::filesystem::is_regular_file(info) &&
-            (info.permissions() & std::filesystem::perms::others_exec) != std::filesystem::perms::none)
-            candidates.push_back(item->path().string());
-        error.clear();
-    }
-    if (error)
-        return unavailable("Cannot read the NetBSD rc.d registry: " + error.message());
-#else
     const auto output = run(args);
     if (!output || output->status)
         return unavailable("Cannot enumerate BSD services.");
+    std::vector<std::string> candidates;
     std::istringstream paths(output->text);
     for (std::string path; std::getline(paths, path);)
         candidates.push_back(std::move(path));
-#endif
     std::vector<Service> rows;
     const auto deadline = SDL_GetTicks() + 4000;
     for (const auto& path : candidates) {
@@ -383,8 +310,7 @@ Services read_native()
             continue;
         const char* check[] = {script.c_str(), "check", nullptr};
 #elif defined(__NetBSD__)
-        const char* check[] = {"/usr/bin/env", "PATH=/sbin:/bin:/usr/sbin:/usr/bin", "HOME=/",
-                               "/bin/sh", path.c_str(), "onestatus", nullptr};
+        const char* check[] = {args[0], name.c_str(), "onestatus", nullptr};
 #else
         const char* check[] = {args[0], name.c_str(), "status", nullptr};
 #endif
