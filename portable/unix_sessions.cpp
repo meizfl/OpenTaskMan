@@ -35,6 +35,7 @@ std::optional<SessionSample> logind_sessions()
     const auto list = reinterpret_cast<List>(dlsym(systemd.get(), "sd_get_sessions"));
     const auto username = reinterpret_cast<Query>(dlsym(systemd.get(), "sd_session_get_username"));
     const auto state = reinterpret_cast<Query>(dlsym(systemd.get(), "sd_session_get_state"));
+    const auto classification = reinterpret_cast<Query>(dlsym(systemd.get(), "sd_session_get_class"));
     if (!list || !username || !state)
         return std::nullopt;
 
@@ -63,6 +64,9 @@ std::optional<SessionSample> logind_sessions()
     result.reserve(static_cast<std::size_t>(count));
     for (int i = 0; i < count; ++i) {
         const auto* id = ids.names[i];
+        const auto kind = classification ? query(classification, id) : std::string{};
+        if (kind == "manager" || kind == "manager-early")
+            continue;
         const auto current = query(state, id);
         if (current == "closing")
             continue;

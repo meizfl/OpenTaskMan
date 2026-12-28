@@ -46,7 +46,7 @@ Networking lists interfaces, link state and speed, receive and transmit rates, a
 
 ## Users and sessions
 
-The Users tab lists visible login sessions, their identifiers and account names. The state column is shown when the operating system reports it. The list depends on system login records or Windows Terminal Services permissions. Session management actions are unavailable in this view.
+The Users tab lists visible login sessions, their identifiers and account names. The state column is shown when the operating system reports it. The list depends on system login records or Windows Terminal Services permissions. Select a session with the mouse or arrow keys. Right-click a row to copy its account name or session ID, or refresh the table.
 
 ## Menus and keyboard shortcuts
 

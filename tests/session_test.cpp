@@ -2,6 +2,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <set>
+#include <cstdlib>
 
 TEST_CASE("Session discovery distinguishes platform errors and identified session rows")
 {
@@ -23,6 +24,10 @@ TEST_CASE("Session discovery distinguishes platform errors and identified sessio
         if (session.user)
             CHECK_FALSE(session.user->name.empty());
     }
+    if (const char* excluded = std::getenv("TASKMGR_EXCLUDED_SESSION_ID"))
+        CHECK_FALSE(ids.contains(excluded));
+    if (const char* login = std::getenv("TASKMGR_EXPECT_SESSION_ID"))
+        CHECK(ids.contains(login));
     const auto users = provider.list_users();
     REQUIRE(users);
     ids.clear();
