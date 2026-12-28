@@ -36,8 +36,10 @@ void label(cairo_t* cr, int x, int y, const char* text, unsigned rgb = 0x151515)
 
 bool HelpDialog::open(SDL_Window* parent, bool hidden)
 {
-    if (!active())
+    if (!active()) {
         scroll_ = 0;
+        scrollbar_ = {};
+    }
     return window_.open(parent, "OpenTaskMan Help", window_width, window_height, hidden) &&
            window_.render(paint, this);
 }
@@ -55,6 +57,11 @@ bool HelpDialog::handle(const SDL_Event& event)
     if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED ||
         (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE)) {
         close();
+        return true;
+    }
+    const Scrollbar bar{window_width - 13, 12, window_height - 57, window_height - 57, max_scroll_};
+    if (scrollbar_.handle(event, bar, scroll_)) {
+        redraw();
         return true;
     }
     if (event.type == SDL_EVENT_MOUSE_WHEEL) {
@@ -76,9 +83,6 @@ bool HelpDialog::handle(const SDL_Event& event)
             close();
             return true;
         }
-        if (event.button.x >= window_width - 25 && event.button.x < window_width - 13 &&
-            event.button.y >= 12 && event.button.y < window_height - 45)
-            scroll_ = static_cast<int>((event.button.y - 12) * max_scroll_ / (window_height - 57));
     } else if (event.type != SDL_EVENT_WINDOW_EXPOSED && event.type != SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
         return true;
     }
@@ -141,10 +145,8 @@ void HelpDialog::paint(void* context, cairo_t* cr, int width, int height)
 
     const int content_height = y - top;
     dialog.max_scroll_ = std::max(0, content_height - viewport);
-    fill(cr, width - 25, top + 1, 12, viewport - 2, 0xeeeeee);
-    const int thumb = std::max(20, viewport * viewport / std::max(content_height, viewport));
-    const int offset = dialog.max_scroll_ ? (viewport - thumb) * dialog.scroll_ / dialog.max_scroll_ : 0;
-    fill(cr, width - 23, top + offset + 1, 8, thumb - 2, 0x959595);
+    dialog.scrollbar_.paint(cr, {width - 13, top, viewport, viewport, dialog.max_scroll_},
+                            dialog.scroll_, dark_theme);
     fill(cr, width - 92, height - 34, 80, 23, 0xadadad);
     fill(cr, width - 91, height - 33, 78, 21, 0xffffff);
     cairo_set_font_size(cr, 12);

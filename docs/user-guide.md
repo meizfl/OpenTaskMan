@@ -10,7 +10,11 @@ Use Ctrl+click to select several windows. The Windows menu and the right-click m
 
 Use View to switch between Details, Small Icons, and Large Icons. Go To Process selects the process associated with an application window when its PID is available.
 
+The arrow beside **Open** lists the last four successful commands. The history is stored in your OpenTaskMan preferences. Use the arrow keys to highlight a command and Enter to put it in the field.
+
 ## Processes
+
+Type a name in the search field or press Ctrl+F to focus it. The table updates as you type.
 
 The Processes tab shows image names, process IDs, CPU usage, accumulated CPU time, and resident memory. Click a heading to sort. Choose View > Select Columns to change which values appear. Show processes from all users includes other accounts where the operating system exposes their data.
 
@@ -47,6 +51,8 @@ Choose View > CPU History to switch between one graph for all CPUs and a graph f
 Memory displays choose binary units automatically, such as KiB, MiB, and GiB. Performance also shows swap or pagefile use, physical memory, commit charge, and kernel memory where the operating system provides them.
 
 ## Networking
+
+Right-click an interface to bring it up or down. The operating system checks your permissions, and bringing it down asks for confirmation.
 
 Networking lists interfaces, link state and speed, receive and transmit rates, and byte totals. A rate needs two samples. Interfaces with unavailable statistics show a dash.
 

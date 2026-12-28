@@ -37,6 +37,8 @@ private:
     std::string input_;
     std::string error_;
     bool history_{};
+    bool history_loaded_{};
+    int history_index_{};
     bool launched_{};
     int focus_{};
 };

@@ -1,3 +1,4 @@
+#include "overlay_scrollbar.hpp"
 #include "cairo_frame.hpp"
 
 #include <SDL3/SDL_surface.h>
@@ -53,4 +54,33 @@ TEST_CASE("A zero-sized window skips the paint callback")
     }, &painted));
     CHECK_FALSE(painted);
     CHECK_FALSE(frame.write_png("unused.png"));
+}
+
+TEST_CASE("Overlay scrollbar expands its hit area and reaches both ends by dragging")
+{
+    using namespace opentaskman::gui;
+    const Scrollbar bar{200, 30, 180, 10, 90};
+    ScrollbarInput input;
+    int first = 0;
+    SDL_Event event{};
+    event.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+    event.button.button = SDL_BUTTON_LEFT;
+    event.button.x = 194;
+    event.button.y = 31;
+    REQUIRE(input.handle(event, bar, first));
+    CHECK(first == 0);
+
+    event = {};
+    event.type = SDL_EVENT_MOUSE_MOTION;
+    event.motion.state = SDL_BUTTON_LMASK;
+    event.motion.x = 199;
+    event.motion.y = 220;
+    REQUIRE(input.handle(event, bar, first));
+    CHECK(first == 90);
+
+    event = {};
+    event.type = SDL_EVENT_MOUSE_BUTTON_UP;
+    event.button.button = SDL_BUTTON_LEFT;
+    CHECK(input.handle(event, bar, first));
+    CHECK(input.grab == -1);
 }

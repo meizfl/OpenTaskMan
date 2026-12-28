@@ -1,6 +1,7 @@
 #pragma once
 
 #include "dialog_window.hpp"
+#include "overlay_scrollbar.hpp"
 
 namespace opentaskman::gui {
 
@@ -19,6 +20,7 @@ private:
     DialogWindow window_;
     int scroll_{};
     int max_scroll_{};
+    ScrollbarInput scrollbar_;
 };
 
 } // namespace opentaskman::gui

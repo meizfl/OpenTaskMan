@@ -6,6 +6,8 @@
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
+#include <iomanip>
 #include <mutex>
 #include <utility>
 
@@ -17,6 +19,18 @@ constexpr int input_x = 74, input_y = 65, input_w = 280, input_h = 23;
 constexpr int buttons_y = 120, button_w = 75, button_h = 23;
 constexpr int button_x[] = {112, 193, 274};
 constexpr int maximum_history = 4;
+constexpr int history_row_height = 15;
+
+std::filesystem::path history_path()
+{
+    char* path = SDL_GetPrefPath("OpenTaskMan", "OpenTaskMan");
+    if (!path)
+        return {};
+    auto result = std::filesystem::path(reinterpret_cast<const char8_t*>(path)) / "run-history.txt";
+    SDL_free(path);
+    return result;
+}
+
 enum Focus { field, okay, cancel, choose };
 
 void box(cairo_t* cr, int x, int y, int w, int h, unsigned rgb)
@@ -145,6 +159,17 @@ bool RunDialog::open(SDL_Window* parent, bool hidden)
         return false;
     if (!hidden)
         SDL_StartTextInput(dialog_.native());
+    if (!hidden && !history_loaded_) {
+        history_loaded_ = true;
+        const auto path = history_path();
+        if (!path.empty()) {
+            std::ifstream history(path);
+            std::string command;
+            while (recent_.size() < maximum_history && history >> std::quoted(command))
+                if (!command.empty() && command.size() <= 4096)
+                    recent_.push_back(command);
+        }
+    }
     focus_ = field;
     input_.clear();
     error_.clear();
@@ -231,6 +256,12 @@ void RunDialog::submit()
     recent_.insert(recent_.begin(), command);
     if (recent_.size() > maximum_history)
         recent_.pop_back();
+    if (const auto path = history_path(); !path.empty()) {
+        std::ofstream history(path, std::ios::trunc);
+        if (history)
+            for (const auto& entry : recent_)
+                history << std::quoted(entry) << '\n';
+    }
     launched_ = true;
     close();
 }
@@ -258,7 +289,15 @@ bool RunDialog::handle(const SDL_Event& event)
         if (key == SDLK_ESCAPE) {
             if (history_) history_ = false;
             else close();
+        } else if (history_ && (key == SDLK_UP || key == SDLK_DOWN)) {
+            history_index_ = std::clamp(history_index_ + (key == SDLK_DOWN ? 1 : -1),
+                                       0, static_cast<int>(recent_.size()) - 1);
+        } else if (history_ && (key == SDLK_RETURN || key == SDLK_KP_ENTER)) {
+            input_ = recent_[history_index_];
+            error_.clear();
+            history_ = false;
         } else if (key == SDLK_TAB && !event.key.repeat) {
+            history_ = false;
             focus_ = (focus_ + ((event.key.mod & SDL_KMOD_SHIFT) ? 3 : 1)) % 4;
             if (focus_ == field) SDL_StartTextInput(dialog_.native());
             else SDL_StopTextInput(dialog_.native());
@@ -278,7 +317,8 @@ bool RunDialog::handle(const SDL_Event& event)
                 SDL_free(clipboard);
             }
         } else if (focus_ == field && key == SDLK_DOWN && !recent_.empty()) {
-            history_ = !history_;
+            history_ = true;
+            history_index_ = 0;
         }
         redraw();
         break;
@@ -287,14 +327,15 @@ bool RunDialog::handle(const SDL_Event& event)
         if (event.button.button == SDL_BUTTON_LEFT) {
             const int x = static_cast<int>(event.button.x), y = static_cast<int>(event.button.y);
             if (history_ && x >= input_x && x < input_x + input_w && y >= input_y + input_h &&
-                y < input_y + input_h + static_cast<int>(recent_.size()) * 15) {
-                input_ = recent_[static_cast<size_t>((y - input_y - input_h) / 15)];
+                y < input_y + input_h + static_cast<int>(recent_.size()) * history_row_height) {
+                input_ = recent_[static_cast<size_t>((y - input_y - input_h) / history_row_height)];
                 error_.clear();
                 history_ = false;
             } else if (y >= input_y && y < input_y + input_h && x >= input_x && x < input_x + input_w) {
                 focus_ = field;
                 SDL_StartTextInput(dialog_.native());
                 history_ = x >= input_x + input_w - 21 && !recent_.empty() && !history_;
+                history_index_ = 0;
             } else if (y >= buttons_y && y < buttons_y + button_h) {
                 if (x >= button_x[0] && x < button_x[0] + button_w) submit();
                 else if (x >= button_x[1] && x < button_x[1] + button_w) close();
@@ -377,12 +418,16 @@ void RunDialog::paint(cairo_t* cr) const
     }
     if (history_) {
         cairo_save(cr);
-        cairo_rectangle(cr, input_x, input_y + input_h, input_w, 15 * recent_.size() + 2);
+        cairo_rectangle(cr, input_x, input_y + input_h, input_w, history_row_height * recent_.size() + 2);
         cairo_clip(cr);
-        inset(cr, input_x, input_y + input_h, input_w, static_cast<int>(15 * recent_.size() + 2),
+        inset(cr, input_x, input_y + input_h, input_w, static_cast<int>(history_row_height * recent_.size() + 2),
               0x858585, 0xffffff);
-        for (size_t i = 0; i < recent_.size(); ++i)
-            text(cr, input_x + 5, input_y + input_h + 12 + 15 * i, recent_[i].c_str());
+        for (std::size_t i = 0; i < recent_.size(); ++i) {
+            const int y = input_y + input_h + history_row_height * static_cast<int>(i);
+            if (static_cast<int>(i) == history_index_)
+                box(cr, input_x + 1, y + 1, input_w - 2, history_row_height - 1, 0xdbe9f6);
+            text(cr, input_x + 5, y + 12, recent_[i].c_str());
+        }
         cairo_restore(cr);
     }
 }

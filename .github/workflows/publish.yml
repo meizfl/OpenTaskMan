@@ -2,7 +2,7 @@ name: Publish OpenTaskMan release
 
 on:
   push:
-    tags: ['v0.2.1']
+    tags: ['v0.2.2']
 
 permissions:
   contents: read
@@ -248,11 +248,13 @@ jobs:
           sha256sum OpenTaskMan-* > SHA256SUMS
           sha256sum -c SHA256SUMS
           cat > ../release-notes.md <<'NOTES'
-          OpenTaskMan v0.2.1 improves the Services tab and About dialog.
+          OpenTaskMan v0.2.2 adds process search and network interface controls.
 
-          - Select Services rows by mouse or keyboard. The context menu copies the service name or PID and refreshes the list.
-          - Tab captions fit at the default window width.
-          - About shows the application version and source branch.
+          - Search Processes by name. Press Ctrl+F to focus the search field.
+          - Bring a network interface up or down from its context menu. The OS checks permissions and the app asks before bringing an interface down.
+          - Scrollable tables and dialogs use slim scrollbars that expand on hover or drag.
+          - Create New Task remembers four recent successful commands.
+          - Services abbreviates long text with ellipses, and the Users tab has more room for its label.
 
           ## Downloads
 

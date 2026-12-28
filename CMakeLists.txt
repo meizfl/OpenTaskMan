@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(OpenTaskMan VERSION 0.2.1 LANGUAGES C CXX)
+project(OpenTaskMan VERSION 0.2.2 LANGUAGES C CXX)
 
 set(OPENTASKMAN_GIT_BRANCH "" CACHE STRING "Override the source branch shown in About")
 set(opentaskman_branch "${OPENTASKMAN_GIT_BRANCH}")
@@ -211,7 +211,7 @@ file(READ "${CMAKE_CURRENT_SOURCE_DIR}/docs/user-guide.md" help_content)
 configure_file(portable/help_content.hpp.in help_content.hpp @ONLY)
 
 add_executable(taskmgr WIN32
-    portable/main.cpp portable/native_services.cpp portable/collect_system.cpp portable/host_info.cpp
+    portable/main.cpp portable/network_control.cpp portable/native_services.cpp portable/collect_system.cpp portable/host_info.cpp
     portable/dialog_window.cpp portable/run_dialog.cpp portable/about_dialog.cpp portable/help_dialog.cpp ${backend})
 target_include_directories(taskmgr PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 set_target_properties(taskmgr PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)

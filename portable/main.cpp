@@ -3,6 +3,8 @@
 #include "applications.h"
 #include "cairo_frame.hpp"
 #include "network_table.hpp"
+#include "network_control.hpp"
+#include "overlay_scrollbar.hpp"
 #include "about_dialog.hpp"
 #include "help_dialog.hpp"
 #include "run_dialog.hpp"
@@ -28,12 +30,13 @@
 
 enum { ROW = 14, APP_ROW = 18, HEADER = 76, FOOTER = 70 };
 enum { APPLICATIONS, PROCESSES, SERVICES, PERFORMANCE, NETWORKING, SESSIONS, PAGE_COUNT };
-static constexpr int tab_x[] = {6, 79, 137, 190, 265, 334, 368};
+static constexpr int tab_x[] = {6, 79, 137, 190, 265, 334, 378};
+static constexpr int PROCESS_HEADER = HEADER + 25;
 static constexpr int NETWORK_FOOTER = 112;
 enum { BY_NAME, BY_PID, BY_CPU, BY_TIME, BY_MEMORY, COLUMN_COUNT };
 enum class Flyout { none, speed, cpu, columns, priority, theme };
 using opentaskman::gui::Theme;
-enum class ContextMenu { none, process, application, application_background, session, service };
+enum class ContextMenu { none, process, application, application_background, session, service, network };
 enum class ApplicationView { large, small, details };
 
 struct App {
@@ -54,6 +57,9 @@ struct App {
     bool applications_loaded;
     int first_application;
     int first_network;
+    std::string process_query;
+    bool process_search_focus{};
+    opentaskman::gui::ScrollbarInput main_scrollbar, affinity_scrollbar, channel_scrollbar;
     int first_service;
     int service_sort;
     std::optional<std::pair<std::string, std::string>> selected_service_key;
@@ -411,7 +417,7 @@ static void button(cairo_t *cr, int x, int y, int width, const char *name, bool 
 
 static int visible_rows(int height)
 {
-    return SDL_max(0, (height - HEADER - FOOTER) / ROW);
+    return SDL_max(0, (height - PROCESS_HEADER - FOOTER) / ROW);
 }
 
 struct ApplicationLayout {
@@ -445,16 +451,21 @@ static void clamp_application_scroll(App* app, int width, int height)
     app->first_application = SDL_clamp(app->first_application, 0, last);
 }
 
-static void clamp_scroll(App *app, int height)
+static std::vector<const Process*> matching_processes(const App* app)
 {
-    size_t count = app->snapshot.count;
-    if (!app->all_users) {
-        count = 0;
-        while (count < app->snapshot.count && app->snapshot.items[count].owned)
-            ++count;
+    std::vector<const Process*> rows;
+    for (std::size_t i = 0; i < app->snapshot.count; ++i) {
+        const auto& row = app->snapshot.items[i];
+        if ((app->all_users || row.owned) && SDL_strcasestr(row.name, app->process_query.c_str()))
+            rows.push_back(&row);
     }
-    int last = SDL_max(0, (int)count - visible_rows(height));
-    app->first = SDL_clamp(app->first, 0, last);
+    return rows;
+}
+
+static void clamp_scroll(App* app, int height)
+{
+    const int last = std::max(0, static_cast<int>(matching_processes(app).size()) - visible_rows(height));
+    app->first = std::clamp(app->first, 0, last);
 }
 
 static int visible_network_rows(int height)
@@ -467,6 +478,27 @@ static void clamp_network_scroll(App* app, int height)
     const int last = SDL_max(0, static_cast<int>(app->networking.rows().size()) -
                                 visible_network_rows(height));
     app->first_network = SDL_clamp(app->first_network, 0, last);
+}
+
+static const opentaskman::core::NetworkInterfaceInfo* selected_network(const App* app)
+{
+    const auto& rows = app->networking.rows();
+    const auto row = std::ranges::find(rows, app->selected_interface, &opentaskman::core::NetworkInterfaceInfo::id);
+    return row == rows.end() ? nullptr : &*row;
+}
+
+static bool select_network_row(App* app, int width, int height, int x, int y)
+{
+    if (app->page != NETWORKING || x < 22 || x >= width - 16 || y < HEADER ||
+        y >= HEADER + visible_network_rows(height) * APP_ROW)
+        return false;
+    clamp_network_scroll(app, height);
+    const auto index = static_cast<std::size_t>(app->first_network + (y - HEADER) / APP_ROW);
+    const auto& rows = app->networking.rows();
+    if (index >= rows.size())
+        return false;
+    app->selected_interface = rows[index].id;
+    return true;
 }
 
 static void clipped_label(cairo_t* cr, int x, int y, int width, const char* text, unsigned int ink)
@@ -873,7 +905,7 @@ enum class MenuAction {
     new_refresh, speed_menu, cpu_menu, column_menu, kernel_times, cpu, per_cpu, theme_menu, theme_system, theme_light, theme_dark,
     large_icons, small_icons, details, help, about,
     tile_h, tile_v, minimize, maximize, cascade, bring, switch_to, end_task, go_to_process,
-    end_process, end_tree, debug, priority_menu, affinity, debug_channels, copy_session_user, copy_session_id, copy_service_name, copy_service_pid,
+    end_process, end_tree, debug, priority_menu, affinity, debug_channels, copy_session_user, copy_session_id, copy_service_name, copy_service_pid, interface_up, interface_down,
     low, below_normal, normal, above_normal, high, realtime,
     faster, regular, slower, very_slow, pause, col_name, col_pid, col_cpu, col_time, col_memory
 };
@@ -933,6 +965,10 @@ static constexpr MenuItem session_context[] = {
     {"Copy User Name", Action::copy_session_user}, {"Copy Session ID", Action::copy_session_id},
     {"", Action::separator}, {"Refresh Now", Action::new_refresh}
 };
+static constexpr MenuItem network_context[] = {
+    {"Bring Interface Up", Action::interface_up}, {"Bring Interface Down", Action::interface_down},
+    {"", Action::separator}, {"Refresh Now", Action::new_refresh}
+};
 static constexpr MenuItem service_context[] = {
     {"Copy Service Name", Action::copy_service_name}, {"Copy PID", Action::copy_service_pid},
     {"", Action::separator}, {"Refresh Now", Action::new_refresh}
@@ -987,6 +1023,7 @@ static std::span<const MenuItem> main_menu(const App* app)
     case ContextMenu::application_background: return application_background;
     case ContextMenu::session: return session_context;
     case ContextMenu::service: return service_context;
+    case ContextMenu::network: return network_context;
     case ContextMenu::none: break;
     }
     switch (app->menu) {
@@ -1069,6 +1106,8 @@ static bool menu_enabled(const App* app, Action action)
                 return action == Action::minimize ? entry.can_minimize : entry.can_maximize;
             });
     case Action::go_to_process: return app->selected_application.pid != 0;
+    case Action::interface_up:
+    case Action::interface_down: return selected_network(app) && !app->networking.error();
     case Action::copy_service_name: return selected_service(app) != nullptr;
     case Action::copy_service_pid: {
         const auto* row = selected_service(app);
@@ -1345,6 +1384,36 @@ static void move_service_selection(App* app, int height, SDL_Keycode key)
         app->first_service = std::clamp(app->first_service, std::max(0, next - visible + 1), next);
 }
 
+static void service_cell(cairo_t* cr, int x, int y, int width, const char* text, unsigned ink)
+{
+    std::string safe;
+    std::vector<std::size_t> ends{0};
+    while (*text) {
+        char bytes[5];
+        const auto code = SDL_StepUTF8(&text, nullptr);
+        safe.append(bytes, SDL_UCS4ToUTF8(code < 32 ? ' ' : code, bytes));
+        ends.push_back(safe.size());
+    }
+    const auto fits = [cr, width](const std::string& value) {
+        cairo_text_extents_t extents{};
+        cairo_text_extents(cr, value.c_str(), &extents);
+        return std::max(extents.x_advance, extents.x_bearing + extents.width) <= width;
+    };
+    if (!fits(safe)) {
+        auto first = ends.begin();
+        auto last = ends.end();
+        while (first != last) {
+            const auto mid = first + (last - first) / 2;
+            if (fits(safe.substr(0, *mid) + "…"))
+                first = mid + 1;
+            else
+                last = mid;
+        }
+        safe = first == ends.begin() ? "" : safe.substr(0, *std::prev(first)) + "…";
+    }
+    clipped_label(cr, x, y, width, safe.c_str(), ink);
+}
+
 static std::array<int, 6> service_columns(int width)
 {
     const int available = width - 49;
@@ -1385,8 +1454,57 @@ static void draw_services(App* app, cairo_t* cr, int width, int height)
         if (&row == selected)
             box(cr, 22, y, width - 39, APP_ROW, 0x0a64ad);
         for (std::size_t col = 0; col < cells.size(); ++col)
-            clipped_label(cr, x[col], baseline, x[col + 1] - x[col] - 3, cells[col], ink);
+            service_cell(cr, x[col], baseline, x[col + 1] - x[col] - 10, cells[col], ink);
     }
+}
+
+struct ListScroll {
+    opentaskman::gui::Scrollbar bar;
+    int* first;
+};
+
+static ListScroll list_scroll(App* app, int width, int height)
+{
+    int top = HEADER, visible = 0, total = 0, stride = APP_ROW;
+    int* first = &app->first;
+    switch (app->page) {
+    case PROCESSES:
+        top = PROCESS_HEADER;
+        visible = visible_rows(height);
+        total = static_cast<int>(matching_processes(app).size());
+        stride = ROW;
+        break;
+    case APPLICATIONS: {
+        const auto layout = application_layout(app, width);
+        top = layout.top;
+        stride = layout.height;
+        visible = visible_applications(app, width, height);
+        total = static_cast<int>((app->applications.count + layout.columns - 1) / layout.columns);
+        first = &app->first_application;
+        break;
+    }
+    case NETWORKING:
+        visible = visible_network_rows(height);
+        total = static_cast<int>(app->networking.rows().size());
+        first = &app->first_network;
+        break;
+    case SERVICES:
+        visible = visible_session_rows(height);
+        total = app->services && app->services->value() ? static_cast<int>(app->services->value()->size()) : 0;
+        first = &app->first_service;
+        break;
+    case SESSIONS:
+        visible = visible_session_rows(height);
+        total = app->sessions && app->sessions->value() ? static_cast<int>(app->sessions->value()->data.size()) : 0;
+        first = &app->first_session;
+        break;
+    case PERFORMANCE: {
+        const auto layout = cpu_history_layout(app, width, height);
+        return {{width - 19, 95, layout.cpu_height - 24, layout.rows, layout.last_scroll_row()},
+                &app->history_cpu_row};
+    }
+    }
+    return {{width - 18, top, visible * stride, visible, std::max(0, total - visible)}, first};
 }
 
 static void draw(App *app, cairo_t *cr, int width, int height)
@@ -1438,27 +1556,32 @@ static void draw(App *app, cairo_t *cr, int width, int height)
             button(cr, width - 225, bottom + 7, 102, "Switch To", app->selected_application.can_switch);
             button(cr, width - 118, bottom + 7, 102, "New Task...", true);
         } else {
+            const int search_width = std::min(230, width - 49);
+            panel(cr, 26, 59, search_width, 19, 0xffffff,
+                  app->process_search_focus ? 0x0a64ad : 0xadadad);
+            clipped_label(cr, 31, 73, search_width - 10,
+                          app->process_query.empty() && !app->process_search_focus ? "Search by name" :
+                          app->process_query.c_str(), app->process_query.empty() ? 0x666666 : 0x151515);
             const auto columns = process_columns(app, width);
-            box(cr, 22, 57, width - 39, 19, 0xeaeaea);
-            box(cr, 22, 75, width - 39, 1, 0xd0d0d0);
+            box(cr, 22, 82, width - 39, 19, 0xeaeaea);
+            box(cr, 22, 100, width - 39, 1, 0xd0d0d0);
             for (int column = BY_NAME; column <= BY_MEMORY; ++column) {
                 const auto [x, w] = columns[column];
                 if (!w)
                     continue;
                 if (column)
-                    box(cr, x, 58, 1, 17, 0xc0c0c0);
-                clipped_label(cr, x + 5, 70, w - 6, column_names[column], 0x151515);
+                    box(cr, x, 83, 1, 17, 0xc0c0c0);
+                clipped_label(cr, x + 5, 95, w - 6, column_names[column], 0x151515);
             }
 
-            clamp_scroll(app, height);
+            const auto rows = matching_processes(app);
+            app->first = std::clamp(app->first, 0, std::max(0, static_cast<int>(rows.size()) - visible_rows(height)));
             for (int row = 0; row < visible_rows(height); ++row) {
-                const auto index = static_cast<size_t>(app->first + row);
-                if (index >= app->snapshot.count)
+                const auto index = static_cast<std::size_t>(app->first + row);
+                if (index >= rows.size())
                     break;
-                const Process *process = &app->snapshot.items[index];
-                if (!app->all_users && !process->owned)
-                    break;
-                const int y = HEADER + row * ROW;
+                const Process* process = rows[index];
+                const int y = PROCESS_HEADER + row * ROW;
                 const bool selected = same_process(process, &app->selected);
                 const unsigned ink = selected ? 0xffffff : 0x151515;
                 if (selected)
@@ -1491,6 +1614,9 @@ static void draw(App *app, cairo_t *cr, int width, int height)
                    process_action_available(app, Capability::terminate_process));
         }
     }
+
+    const auto scroll = list_scroll(app, width, height);
+    app->main_scrollbar.paint(cr, scroll.bar, *scroll.first, opentaskman::gui::dark_theme);
 
     int bottom = height - 25;
     box(cr, 0, bottom, width, 1, 0xb0b0b0);
@@ -1697,6 +1823,7 @@ static void close_menus(App* app)
 static void select_page(App* app, int page)
 {
     app->page = page;
+    app->main_scrollbar.grab = -1;
     close_menus(app);
     app->status[0] = '\0';
     if (!app->refresh.paused())
@@ -1706,12 +1833,13 @@ static void select_page(App* app, int page)
 static bool select_process_row(App* app, int width, int height, int x, int y)
 {
     if (app->page != PROCESSES || x < 22 || x >= width - 16 ||
-        y < HEADER || y >= HEADER + visible_rows(height) * ROW)
+        y < PROCESS_HEADER || y >= PROCESS_HEADER + visible_rows(height) * ROW)
         return false;
-    const auto index = static_cast<size_t>(app->first + (y - HEADER) / ROW);
-    if (index >= app->snapshot.count || (!app->all_users && !app->snapshot.items[index].owned))
+    const auto index = static_cast<size_t>(app->first + (y - PROCESS_HEADER) / ROW);
+    const auto rows = matching_processes(app);
+    if (index >= rows.size())
         return false;
-    app->selected = app->snapshot.items[index];
+    app->selected = *rows[index];
     app->status[0] = '\0';
     refresh_process_access(app);
     return true;
@@ -1734,6 +1862,8 @@ static void open_context_menu(App* app, int width, int height, int x, int y)
     close_menus(app);
     if (select_process_row(app, width, height, x, y)) {
         app->context_menu = ContextMenu::process;
+    } else if (select_network_row(app, width, height, x, y)) {
+        app->context_menu = ContextMenu::network;
     } else if (select_service_row(app, width, height, x, y)) {
         app->context_menu = ContextMenu::service;
     } else if (select_session_row(app, width, height, x, y)) {
@@ -1848,6 +1978,7 @@ static void go_to_process(App* app, int height)
         app->all_users = true;
         SDL_qsort_r(app->snapshot.items, app->snapshot.count, sizeof(Process), display_order, app);
     }
+    app->process_query.clear();
     select_page(app, PROCESSES);
     for (size_t i = 0; i < app->snapshot.count; ++i)
         if (app->snapshot.items[i].pid == pid) {
@@ -1874,6 +2005,11 @@ static int affinity_last_row(const App* app)
 {
     return std::max(0, (static_cast<int>(app->affinity.available.size()) +
                         affinity_columns - 1) / affinity_columns - affinity_rows);
+}
+
+static opentaskman::gui::Scrollbar affinity_scrollbar_geometry(const App* app, int width)
+{
+    return {width - 13, affinity_top + 1, affinity_cell_height * affinity_rows, affinity_rows, affinity_last_row(app)};
 }
 
 static void paint_affinity(void* context, cairo_t* cr, int width, int height)
@@ -1908,6 +2044,7 @@ static void paint_affinity(void* context, cairo_t* cr, int width, int height)
         snprintf(name, sizeof(name), "CPU %u", cpu);
         label(cr, x + 23, y + 15, name, 0x151515);
     }
+    app->affinity_scrollbar.paint(cr, affinity_scrollbar_geometry(app, width), app->affinity_row, opentaskman::gui::dark_theme);
     label(cr, 12, height - 46, app->affinity_error.c_str(), 0xb12b21);
     button(cr, width - 178, height - 33, 78, "OK", !app->affinity.selected.empty());
     button(cr, width - 90, height - 33, 78, "Cancel", true);
@@ -1946,6 +2083,12 @@ static bool handle_affinity(App* app, const SDL_Event& event)
     if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED ||
         (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE)) {
         app->affinity_dialog.close();
+        return true;
+    }
+    int dialog_width = 0;
+    SDL_GetWindowSize(app->affinity_dialog.native(), &dialog_width, nullptr);
+    if (app->affinity_scrollbar.handle(event, affinity_scrollbar_geometry(app, dialog_width), app->affinity_row)) {
+        redraw_affinity(app);
         return true;
     }
     if (event.type == SDL_EVENT_MOUSE_WHEEL) {
@@ -2005,6 +2148,11 @@ static int last_channel_row(const App* app)
     return std::max(0, static_cast<int>(app->channels.size()) - channel_rows);
 }
 
+static opentaskman::gui::Scrollbar channel_scrollbar_geometry(const App* app, int width)
+{
+    return {width - 13, channel_top, channel_rows * channel_row_height, channel_rows, last_channel_row(app)};
+}
+
 static void paint_channels(void* context, cairo_t* cr, int width, int height)
 {
     const auto* app = static_cast<App*>(context);
@@ -2048,6 +2196,7 @@ static void paint_channels(void* context, cairo_t* cr, int width, int height)
     const bool pending = app->channel_job.valid();
     const char* status = pending ? (app->channel_update ? "Applying change…" : "Reading Wine debug channels…") :
         app->channel_error.empty() ? "Changes apply immediately. Grey boxes are read-only." : app->channel_error.c_str();
+    app->channel_scrollbar.paint(cr, channel_scrollbar_geometry(app, width), app->first_channel, opentaskman::gui::dark_theme);
     clipped_label(cr, 12, height - 46, width - 24, status,
                   pending || app->channel_error.empty() ? 0x666666 : 0xb12b21);
     button(cr, width - 176, height - 34, 78, "Refresh", !pending);
@@ -2143,6 +2292,12 @@ static bool handle_channels(App* app, const SDL_Event& event)
     if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED ||
         (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE)) {
         app->channel_window.close();
+        return true;
+    }
+    int dialog_width = 0;
+    SDL_GetWindowSize(app->channel_window.native(), &dialog_width, nullptr);
+    if (app->channel_scrollbar.handle(event, channel_scrollbar_geometry(app, dialog_width), app->first_channel)) {
+        (void)app->channel_window.render(paint_channels, app);
         return true;
     }
     if (event.type == SDL_EVENT_MOUSE_WHEEL) {
@@ -2305,6 +2460,31 @@ static void activate_menu(App* app, SDL_Window* window, int height, Action actio
     case Action::bring: act_on_application(app, false); break;
     case Action::end_task: act_on_application(app, true); break;
     case Action::go_to_process: go_to_process(app, height); break;
+    case Action::interface_up:
+    case Action::interface_down:
+        if (const auto* row = selected_network(app)) {
+            const bool up = action == Action::interface_up;
+            if (!up) {
+                const auto prompt = "Bring " + row->name + " down? This can interrupt network connections.";
+                const SDL_MessageBoxButtonData buttons[] = {
+                    {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Cancel"},
+                    {0, 1, "Bring Down"}
+                };
+                const SDL_MessageBoxData dialog = {
+                    SDL_MESSAGEBOX_WARNING, window, "Disable Network Interface", prompt.c_str(),
+                    SDL_arraysize(buttons), buttons, nullptr
+                };
+                int choice = 0;
+                if (!SDL_ShowMessageBox(&dialog, &choice) || choice != 1)
+                    break;
+            }
+            const auto result = opentaskman::platform::set_interface_up(*row, up);
+            if (const auto* error = result.error())
+                SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Network Interface", error->detail.c_str(), window);
+            else
+                request_refresh(app);
+        }
+        break;
     case Action::copy_service_name:
     case Action::copy_service_pid:
         if (const auto* row = selected_service(app)) {
@@ -2378,6 +2558,8 @@ static void open_keyboard_context(App* app)
     if (app->page == PROCESSES && app->selected.pid) {
         refresh_process_access(app);
         app->context_menu = ContextMenu::process;
+    } else if (app->page == NETWORKING && selected_network(app)) {
+        app->context_menu = ContextMenu::network;
     } else if (app->page == SERVICES && selected_service(app)) {
         app->context_menu = ContextMenu::service;
     } else if (app->page == SESSIONS && selected_session(app)) {
@@ -2400,6 +2582,12 @@ static void open_keyboard_context(App* app)
 
 static void click(App* app, SDL_Window* window, int width, int height, int x, int y, bool double_click)
 {
+    if (app->process_search_focus &&
+        !(app->page == PROCESSES && y >= 59 && y < 78 && x >= 26 && x < 26 + std::min(230, width - 49))) {
+        app->process_search_focus = false;
+        SDL_StopTextInput(window);
+    }
+
     if (y >= 0 && y < 19) {
         for (const auto& item : menu_bar(app->page)) {
             if (x < item.x || x >= item.x + item.width)
@@ -2459,12 +2647,7 @@ static void click(App* app, SDL_Window* window, int width, int height, int x, in
         return;
     }
     if (app->page == NETWORKING) {
-        if (x >= 22 && x < width - 16 && y >= HEADER &&
-            y < HEADER + visible_network_rows(height) * APP_ROW) {
-            const auto index = static_cast<size_t>(app->first_network + (y - HEADER) / APP_ROW);
-            if (index < app->networking.rows().size())
-                app->selected_interface = app->networking.rows()[index].id;
-        }
+        select_network_row(app, width, height, x, y);
         return;
     }
     int bottom = height - FOOTER;
@@ -2491,7 +2674,10 @@ static void click(App* app, SDL_Window* window, int width, int height, int x, in
         app->first = 0;
         if (app->snapshot.count)
             SDL_qsort_r(app->snapshot.items, app->snapshot.count, sizeof(Process), display_order, app);
-    } else if (app->page == PROCESSES && y >= 57 && y < HEADER) {
+    } else if (app->page == PROCESSES && y >= 59 && y < 78 &&
+               x >= 26 && x < 26 + std::min(230, width - 49)) {
+        app->process_search_focus = SDL_StartTextInput(window);
+    } else if (app->page == PROCESSES && y >= 82 && y < PROCESS_HEADER) {
         const auto columns = process_columns(app, width);
         int column = BY_NAME;
         for (int candidate = BY_NAME; candidate <= BY_MEMORY; ++candidate)
@@ -2616,7 +2802,7 @@ static bool check_classic_menus(App* app, SDL_Window* window, opentaskman::gui::
     select_page(app, PROCESSES);
     app->all_users = true;
     app->first = 0;
-    open_context_menu(app, width, height, 88, HEADER + 5);
+    open_context_menu(app, width, height, 88, PROCESS_HEADER + 5);
     if (app->context_menu != ContextMenu::process || !render(app, frame, window))
         return false;
     if (const char* prefix = SDL_getenv("TASKMGR_SCREENSHOT_PREFIX")) {
@@ -2657,6 +2843,29 @@ static bool check_sessions_menu(App* app, SDL_Window* window, opentaskman::gui::
     const bool copied = clipboard && strcmp(clipboard, "test-1") == 0;
     SDL_free(clipboard);
     return copied && app->context_menu == ContextMenu::none;
+}
+
+static bool check_process_search(App* app, SDL_Window* window)
+{
+    if (!app->snapshot.count)
+        return false;
+    select_page(app, PROCESSES);
+    app->all_users = true;
+    const auto sample_name = std::string(app->snapshot.items[0].name);
+    app->process_query = sample_name;
+    const auto rows = matching_processes(app);
+    int width, height;
+    if (rows.empty() || !SDL_GetWindowSize(window, &width, &height))
+        return false;
+    app->first = 0;
+    if (!select_process_row(app, width, height, 30, PROCESS_HEADER + 2) ||
+        app->selected.pid != rows.front()->pid)
+        return false;
+    app->process_query = "OpenTaskMan test filter that cannot match a process";
+    const bool empty = matching_processes(app).empty() &&
+                       !select_process_row(app, width, height, 30, PROCESS_HEADER + 2);
+    app->process_query.clear();
+    return empty;
 }
 
 static bool check_services_menu(App* app, SDL_Window* window, opentaskman::gui::CairoFrame& frame)
@@ -2742,7 +2951,7 @@ static bool check_wine_channel_menu(App* app, SDL_Window* window, const char* pi
 
 static int run(SDL_Window* window, SDL_Renderer* renderer, bool smoke)
 {
-    SDL_SetWindowMinimumSize(window, 370, 370);
+    SDL_SetWindowMinimumSize(window, 384, 370);
     App app{};
     update_theme(&app);
     app.sort = BY_PID;
@@ -2895,7 +3104,7 @@ static int run(SDL_Window* window, SDL_Renderer* renderer, bool smoke)
     }
     if (smoke && ok)
         ok = check_classic_menus(&app, window, frame) && check_sessions_menu(&app, window, frame) &&
-             check_services_menu(&app, window, frame);
+             check_process_search(&app, window) && check_services_menu(&app, window, frame);
 #ifdef __linux__
     if (smoke && ok)
         if (const char* wine_pid = SDL_getenv("TASKMGR_WINE_LINUX_PID"))
@@ -2918,11 +3127,18 @@ static int run(SDL_Window* window, SDL_Renderer* renderer, bool smoke)
                 if (!dialog_open && app.tray)
                     SDL_HideWindow(window);
                 break;
-            case SDL_EVENT_MOUSE_MOTION:
-                if (!dialog_open)
+            case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+            case SDL_EVENT_WINDOW_FOCUS_LOST:
+            case SDL_EVENT_MOUSE_BUTTON_UP:
+            case SDL_EVENT_MOUSE_MOTION: {
+                const auto scroll = list_scroll(&app, width, height);
+                if (!dialog_open && app.main_scrollbar.handle(event, scroll.bar, *scroll.first))
+                    redraw = true;
+                if (!dialog_open && event.type == SDL_EVENT_MOUSE_MOTION && app.main_scrollbar.grab < 0)
                     redraw |= hover_menu(&app, width, height, static_cast<int>(event.motion.x),
                                          static_cast<int>(event.motion.y));
                 break;
+            }
             case SDL_EVENT_SYSTEM_THEME_CHANGED:
                 update_theme(&app);
                 app.help_dialog.redraw();
@@ -2937,6 +3153,12 @@ static int run(SDL_Window* window, SDL_Renderer* renderer, bool smoke)
             case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: redraw = true; break;
             case SDL_EVENT_MOUSE_BUTTON_DOWN:
                 if (!dialog_open && event.button.button == SDL_BUTTON_LEFT) {
+                    const auto scroll = list_scroll(&app, width, height);
+                    if (!app.menu && app.context_menu == ContextMenu::none &&
+                        app.main_scrollbar.handle(event, scroll.bar, *scroll.first)) {
+                        redraw = true;
+                        break;
+                    }
                     click(&app, window, width, height, (int)event.button.x, (int)event.button.y,
                           event.button.clicks >= 2);
                     redraw = true;
@@ -2973,10 +3195,40 @@ static int run(SDL_Window* window, SDL_Renderer* renderer, bool smoke)
                     redraw = true;
                 }
                 break;
+            case SDL_EVENT_TEXT_INPUT:
+                if (!dialog_open && app.page == PROCESSES && app.process_search_focus &&
+                    app.process_query.size() + strlen(event.text.text) <= 256) {
+                    app.process_query += event.text.text;
+                    app.first = 0;
+                    app.selected = {};
+                    refresh_process_access(&app);
+                    redraw = true;
+                }
+                break;
             case SDL_EVENT_KEY_DOWN:
                 if (dialog_open)
                     break;
-                if (event.key.key == SDLK_ESCAPE && (app.context_menu != ContextMenu::none || app.menu)) {
+                if (app.process_search_focus && event.key.key == SDLK_BACKSPACE) {
+                    if (!app.process_query.empty()) {
+                        const char* begin = app.process_query.data();
+                        const char* end = begin + app.process_query.size();
+                        SDL_StepBackUTF8(begin, &end);
+                        app.process_query.resize(static_cast<std::size_t>(end - begin));
+                        app.first = 0;
+                        app.selected = {};
+                        refresh_process_access(&app);
+                    }
+                    redraw = true;
+                } else if (app.process_search_focus &&
+                           (event.key.key == SDLK_ESCAPE || event.key.key == SDLK_RETURN)) {
+                    app.process_search_focus = false;
+                    SDL_StopTextInput(window);
+                    redraw = true;
+                } else if (app.page == PROCESSES && event.key.key == SDLK_F &&
+                           (event.key.mod & SDL_KMOD_CTRL)) {
+                    app.process_search_focus = SDL_StartTextInput(window);
+                    redraw = true;
+                } else if (event.key.key == SDLK_ESCAPE && (app.context_menu != ContextMenu::none || app.menu)) {
                     if (app.flyout != Flyout::none)
                         app.flyout = Flyout::none;
                     else
@@ -2991,6 +3243,10 @@ static int run(SDL_Window* window, SDL_Renderer* renderer, bool smoke)
                 } else if (event.key.key == SDLK_TAB && (event.key.mod & SDL_KMOD_CTRL)) {
                     const int count = PAGE_COUNT;
                     const int direction = event.key.mod & SDL_KMOD_SHIFT ? -1 : 1;
+                    if (app.process_search_focus) {
+                        app.process_search_focus = false;
+                        SDL_StopTextInput(window);
+                    }
                     select_page(&app, (app.page + direction + count) % count);
                     redraw = true;
                 } else if (event.key.key == SDLK_F5) {
