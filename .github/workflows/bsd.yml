@@ -3,7 +3,7 @@ name: BSD Services, Networking and process control
 on:
   push:
     branches: [main, 'ci/bsd-*']
-    paths: [.github/workflows/bsd.yml, CMakeLists.txt, 'portable/**', 'tests/**']
+    paths: [.github/workflows/bsd.yml, .github/workflows/foundation.yml, CMakeLists.txt, 'portable/**', 'tests/**']
   pull_request:
     paths: [.github/workflows/bsd.yml, CMakeLists.txt, 'portable/**', 'tests/**']
   workflow_dispatch:

@@ -13,6 +13,28 @@ permissions:
   contents: read
 
 jobs:
+  macos-scope:
+    name: Determine macOS build scope
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.scope.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: scope
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          build=true
+          if [[ "$GITHUB_EVENT_NAME" == push ]] &&
+             git cat-file -e "$BEFORE^{commit}" 2>/dev/null &&
+             git diff --quiet "$BEFORE" HEAD -- . ':(exclude).github/workflows/**'; then
+            build=false
+            echo 'macOS was not rebuilt because this push changes only CI workflow files. Pull requests and manual runs still test macOS.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
   linux:
     runs-on: ubuntu-latest
     container: archlinux:base-devel
@@ -66,6 +88,8 @@ jobs:
         run: ctest --test-dir build --output-on-failure
 
   macos:
+    needs: macos-scope
+    if: needs.macos-scope.outputs.build == 'true'
     name: Build macOS (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     strategy:
